@@ -3,14 +3,13 @@ import re
 import io
 import json
 import time
-import base64
 import urllib.parse
 from datetime import datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
 from curl_cffi import requests as c_requests
 import matplotlib.pyplot as plt
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from google import genai
 
 # ==========================================
@@ -32,13 +31,28 @@ def get_ist_now():
     return datetime.utcnow() + timedelta(hours=5, minutes=30)
 
 # ==========================================
-# 2. GEMINI 3.5 FLASH-LITE (2-STEP VERIFICATION)
+# 2. FREE IMAGE HOSTING (Blogger 400 Error Fix)
+# ==========================================
+def upload_image_and_get_url(image_bytes, filename="image.jpg"):
+    """
+    ફોટાને catbox.moe પર અપલોડ કરીને સીધી પબ્લિક URL આપે છે,
+    જેથી Blogger API માં 400 INVALID_ARGUMENT એરર ક્યારેય ન આવે.
+    """
+    try:
+        mime = "image/png" if filename.endswith(".png") else "image/jpeg"
+        files = {'fileToUpload': (filename, image_bytes, mime)}
+        data = {'reqtype': 'fileupload'}
+        res = requests.post("https://catbox.moe/user/api.php", data=data, files=files, timeout=30)
+        if res.status_code == 200 and res.text.startswith("https://"):
+            return res.text.strip()
+    except Exception as e:
+        print(f"⚠️ Image upload error: {e}")
+    return ""
+
+# ==========================================
+# 3. GEMINI 3.5 FLASH-LITE (2-STEP VERIFICATION)
 # ==========================================
 def call_gemini_35_flash_lite(prompt):
-    """
-    પ્રથમ 'gemini-3.5-flash-lite' નો ઉપયોગ કરશે, અને જો API પર એ મોડેલ ઉપલબ્ધ ન હોય
-    તો તરત જ 'gemini-2.5-flash-lite' પર ઓટો-ફોલબેક થશે જેથી કોડ ક્યારેય અટકે નહીં.
-    """
     models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
     for api_key in GEMINI_KEYS:
         if not api_key or "YOUR_" in api_key:
@@ -52,15 +66,11 @@ def call_gemini_35_flash_lite(prompt):
                 )
                 if response and response.text:
                     return response.text.strip()
-            except Exception as e:
+            except Exception:
                 continue
     return None
 
 def analyze_and_double_check_stock(stock_data, category_type="Quarterly"):
-    """
-    સ્ટેપ 1: ગુજરાતીમાં ફંડામેન્ટલ વિશ્લેષણ લખવું (તમે આપેલા ફોર્મેટ મુજબ).
-    સ્ટેપ 2: બીજી વાર Gemini દ્વારા ડેટા અને ગણતરી વેરિફાય કરવી.
-    """
     raw_json = json.dumps(stock_data, ensure_ascii=False)
     
     prompt_step1 = f"""
@@ -99,7 +109,7 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly"):
     return verified_analysis or draft_analysis
 
 # ==========================================
-# 3. MONEYCONTROL & SCREENER FULL SCANNER
+# 4. MONEYCONTROL & SCREENER FULL SCANNER
 # ==========================================
 def fetch_screener_full_fundamentals(comp_name):
     clean_q = re.sub(r'\b(ltd|limited|ind|industries|corpn|corp)\b', '', comp_name, flags=re.I).strip()
@@ -150,7 +160,6 @@ def fetch_screener_full_fundamentals(comp_name):
         pb = round(current_price / book_val, 2) if book_val > 0 else 0.0
         eps = round(current_price / pe, 2) if pe > 0 else 0.0
 
-        # Annual Profit & Sales Growth
         y_sales_curr, y_sales_prev, y_np_curr, y_np_prev = 0.0, 0.0, 0.0, 0.0
         pnl_sec = soup.find('section', id='profit-loss')
         if pnl_sec:
@@ -187,11 +196,6 @@ def fetch_screener_full_fundamentals(comp_name):
         return None
 
 def scan_10_best_stocks():
-    """
-    બધા શેર સ્કેન કરીને:
-    1) Top 5 Quarterly Best Result Stocks (ઓછું દેવું + વધવાની શક્યતા)
-    2) Top 5 Annual Best Result Stocks (ઓછું દેવું + મજબૂત વાર્ષિક ગ્રોથ)
-    """
     url = "https://www.moneycontrol.com/markets/earnings/latest-results/"
     res = c_requests.get(url, impersonate="chrome120", timeout=15)
     soup = BeautifulSoup(res.text, 'html.parser')
@@ -231,7 +235,6 @@ def scan_10_best_stocks():
             if not fund:
                 continue
             
-            # ફંડામેન્ટલ ફિલ્ટર: ઓછું દેવું (Debt <= 0.65), ROE >= 10%, અને યોગ્ય વેલ્યુએશન
             if fund['de_ratio'] <= 0.65 and fund['roe'] >= 10.0 and 0 < fund['pe'] < 85:
                 all_scanned.append({
                     "name": comp_name,
@@ -243,7 +246,6 @@ def scan_10_best_stocks():
             if len(all_scanned) >= 25:
                 break
 
-    # 1) પ્રથમ 5 શેર: જેનું ત્રિમાસિક (Quarterly) રિઝલ્ટ બેસ્ટ આવ્યું હોય
     q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10]
     top_5_quarterly = sorted(
         q_candidates,
@@ -253,7 +255,6 @@ def scan_10_best_stocks():
     
     q_names = {s['name'] for s in top_5_quarterly}
 
-    # 2) બીજા 5 શેર: જેનું વાર્ષિક (Annual) રિઝલ્ટ સારું હોય (અને પહેલા 5 માં ન આવ્યા હોય)
     y_candidates = [s for s in all_scanned if s['name'] not in q_names and s['y_np_growth'] > 10]
     top_5_annual = sorted(
         y_candidates,
@@ -264,9 +265,11 @@ def scan_10_best_stocks():
     return top_5_quarterly, top_5_annual
 
 # ==========================================
-# 4. સ્તંભ આલેખ (BAR CHART) GENERATOR
+# 5. સ્તંભ આલેખ (BAR CHART) GENERATOR -> URL
 # ==========================================
-def generate_bar_chart_base64(stocks, title_text, metric_key, bar_color):
+def generate_bar_chart_url(stocks, title_text, metric_key, bar_color, fname):
+    if not stocks:
+        return ""
     names = [s['name'][:11] for s in stocks]
     values = [min(max(s[metric_key], 0), 250) for s in stocks]
 
@@ -287,16 +290,12 @@ def generate_bar_chart_base64(stocks, title_text, metric_key, bar_color):
     plt.savefig(buf, format='png')
     plt.close(fig)
     buf.seek(0)
-    return base64.b64encode(buf.read()).decode('utf-8')
+    return upload_image_and_get_url(buf.read(), fname)
 
 # ==========================================
-# 5. CUSTOM THUMBNAIL WITH YOUR PHOTO + TEXT
+# 6. CUSTOM THUMBNAIL WITH YOUR PHOTO -> URL
 # ==========================================
-def generate_thumbnail_with_author_photo(top_q_names, top_y_names):
-    """
-    AI બેકગ્રાઉન્ડ પર તમારો ફોટો (author_photo.png) અને આકર્ષક ટેક્સ્ટ લખીને
-    100% કોપીરાઇટ-ફ્રી થમ્બનેલ બનાવે છે.
-    """
+def generate_thumbnail_url(top_q_names, top_y_names):
     bg_prompt = "Stock market bull run green chart dark navy blue luxury financial background 4k"
     bg_url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(bg_prompt)}?width=1200&height=675&nologo=true"
     
@@ -311,16 +310,14 @@ def generate_thumbnail_with_author_photo(top_q_names, top_y_names):
     draw.rectangle([0, 0, 820, 675], fill=(8, 18, 38, 215))
     bg = Image.alpha_composite(bg, overlay)
 
-    # તમારો ફોટો જમણી બાજુ લગાવવો (સફેદ બેકગ્રાઉન્ડ દૂર કરીને)
     if os.path.exists(AUTHOR_PHOTO_PATH):
         author = Image.open(AUTHOR_PHOTO_PATH).convert("RGBA")
-        datas = author.getdata()
-        new_data = []
-        for item in datas:
-            if item[0] > 235 and item[1] > 235 and item[2] > 235:
-                new_data.append((255, 255, 255, 0))
-            else:
-                new_data.append(item)
+        # Pillow 13+ compatibility
+        datas = author.get_flattened_data() if hasattr(author, "get_flattened_data") else author.getdata()
+        new_data = [
+            (255, 255, 255, 0) if (item[0] > 235 and item[1] > 235 and item[2] > 235) else item
+            for item in datas
+        ]
         author.putdata(new_data)
         
         aspect = author.width / author.height
@@ -330,16 +327,12 @@ def generate_thumbnail_with_author_photo(top_q_names, top_y_names):
         bg.paste(author, (1200 - new_w - 15, 675 - new_h), author)
 
     draw_final = ImageDraw.Draw(bg)
-    
-    # લોગો બેજ
     draw_final.rectangle([40, 35, 420, 90], fill=(26, 115, 232, 255))
     draw_final.text((60, 52), "MARKETMUNAFA EQUITY RESEARCH", fill=(255, 255, 255, 255))
 
-    # થમ્બનેલ પર મુખ્ય લખાણ (Text on Thumbnail)
     draw_final.text((40, 130), "TOP 10 LOW-DEBT STOCKS", fill=(255, 225, 0, 255))
     draw_final.text((40, 195), "5 BEST QUARTERLY + 5 BEST ANNUAL", fill=(255, 255, 255, 255))
     
-    # પસંદ થયેલા શેર્સના નામ થમ્બનેલ પર લખવા
     q_line = "Q-WINNERS: " + ", ".join(top_q_names[:3])
     y_line = "Y-WINNERS: " + ", ".join(top_y_names[:3])
     draw_final.rectangle([40, 285, 760, 415], fill=(20, 45, 85, 230), outline=(56, 189, 248, 255), width=2)
@@ -350,23 +343,22 @@ def generate_thumbnail_with_author_photo(top_q_names, top_y_names):
 
     final_rgb = bg.convert("RGB")
     buf = io.BytesIO()
-    final_rgb.save(buf, format="JPEG", quality=90)
+    final_rgb.save(buf, format="JPEG", quality=88)
     buf.seek(0)
-    return base64.b64encode(buf.read()).decode('utf-8')
+    return upload_image_and_get_url(buf.read(), "thumbnail.jpg")
 
 # ==========================================
-# 6. 8-LANGUAGE SWITCHER + SEO HTML + WEB STORY
+# 7. 8-LANGUAGE SWITCHER + SEO HTML + WEB STORY
 # ==========================================
-def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64, y_chart_b64, thumb_b64, today_str):
+def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_url, y_chart_url, thumb_url, today_str):
     all_names = [s['name'] for s in (q_stocks + y_stocks)]
     title_prompt = f"""
-    Generate 1 unique, high-CTR Google News & SEO friendly English blog title (under 72 chars) for today ({today_str}) covering Top 10 Low-Debt Stocks (5 Best Quarterly Results & 5 Best Annual Results): {', '.join(all_names[:5])}.
+    Generate 1 unique, high-CTR Google News & SEO friendly English blog title (under 72 chars) for today ({today_str}) covering Top Low-Debt Stocks (Quarterly & Annual Results): {', '.join(all_names[:5])}.
     Use strong search keywords. Return ONLY the title text.
     """
-    dynamic_title = call_gemini_35_flash_lite(title_prompt) or f"Top 10 Low-Debt Stocks: 5 Best Quarterly & 5 Best Annual Results ({today_str})"
+    dynamic_title = call_gemini_35_flash_lite(title_prompt) or f"Top Low-Debt Stocks: Best Quarterly & Annual Results ({today_str})"
     dynamic_title = dynamic_title.replace('"', '').strip()
 
-    # 8 ભારતીય ભાષાઓનું વન-ક્લિક બટન UI (તમે મોકલેલા ફોટા મુજબ)
     lang_switcher_html = f"""
     <div style="font-size:13px; color:#555; margin-bottom:10px;">
         📅 Published on: {today_str} | By <strong>MarketMunafa Equity Research Desk</strong>
@@ -424,12 +416,11 @@ def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64,
         return html_out
 
     q_cards_html = render_stock_cards(q_stocks, q_analyses, 1)
-    y_cards_html = render_stock_cards(y_stocks, y_analyses, 6)
+    y_cards_html = render_stock_cards(y_stocks, y_analyses, len(q_stocks) + 1)
 
-    # ક્વિક વેબ સ્ટોરી (10 સ્લાઇડ્સ)
     web_story_slides = ""
     for idx, s in enumerate(q_stocks + y_stocks, 1):
-        tag_label = "QUARTERLY STAR" if idx <= 5 else "ANNUAL STAR"
+        tag_label = "QUARTERLY STAR" if idx <= len(q_stocks) else "ANNUAL STAR"
         web_story_slides += f"""
         <div style="min-width:250px; background:linear-gradient(135deg, #0f172a, #1e3a8a); color:#fff; border-radius:16px; padding:18px; scroll-snap-align:start; box-shadow:0 4px 10px rgba(0,0,0,0.2);">
             <div style="font-size:11px; background:#22c55e; color:#000; display:inline-block; padding:2px 8px; border-radius:10px; font-weight:bold;">{tag_label} • #{idx}</div>
@@ -441,7 +432,6 @@ def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64,
         </div>
         """
 
-    # Short-tail, Mid-tail & Long-tail SEO Keywords
     seo_keywords = [
         "best stocks to buy now", "low debt stocks India", "quarterly results today",
         "annual profit growth stocks", "multibagger stocks 2026", "debt free high ROE stocks",
@@ -454,6 +444,7 @@ def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64,
         "@context": "https://schema.org",
         "@type": "NewsArticle",
         "headline": dynamic_title,
+        "image": [thumb_url] if thumb_url else [],
         "datePublished": get_ist_now().isoformat(),
         "dateModified": get_ist_now().isoformat(),
         "author": {"@type": "Person", "name": "Sachin Patel - MarketMunafa"},
@@ -461,40 +452,51 @@ def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64,
         "keywords": ", ".join(seo_keywords)
     }
 
+    thumb_html = f"""
+        <figure style="text-align:center; margin:0 0 20px 0;">
+            <img src="{thumb_url}" alt="{dynamic_title}" style="width:100%; border-radius:12px; box-shadow:0 4px 12px rgba(0,0,0,0.12);" />
+            <figcaption style="font-size:12px; color:#64748b; margin-top:6px;">{dynamic_title} | MarketMunafa Research</figcaption>
+        </figure>
+    """ if thumb_url else ""
+
+    q_chart_html = f"""
+        <figure style="text-align:center; background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:20px;">
+            <img src="{q_chart_url}" alt="Top Quarterly Profit Growth Bar Chart" style="max-width:100%; border-radius:8px;" />
+        </figure>
+    """ if q_chart_url else ""
+
+    y_chart_html = f"""
+        <figure style="text-align:center; background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:20px;">
+            <img src="{y_chart_url}" alt="Top Annual Profit Growth Bar Chart" style="max-width:100%; border-radius:8px;" />
+        </figure>
+    """ if y_chart_url else ""
+
     full_html = f"""
     <article class="mm-seo-article" style="font-family: 'Segoe UI', Roboto, Arial, sans-serif; max-width:860px; margin:auto;">
         <script type="application/ld+json">{json.dumps(schema_json)}</script>
         
         {lang_switcher_html}
-
-        <figure style="text-align:center; margin:0 0 20px 0;">
-            <img src="data:image/jpeg;base64,{thumb_b64}" alt="{dynamic_title}" style="width:100%; border-radius:12px; box-shadow:0 4px 12px rgba(0,0,0,0.12);" />
-            <figcaption style="font-size:12px; color:#64748b; margin-top:6px;">{dynamic_title} | MarketMunafa Research</figcaption>
-        </figure>
+        {thumb_html}
 
         <p style="font-size:16px; line-height:1.7; color:#334155;">
-            આજના આ ખાસ રિપોર્ટમાં આપણે Screener અને Moneycontrol પરથી બધા શેર્સનું સ્કેનિંગ કરીને એવા <strong>૧૦ શ્રેષ્ઠ અને ઓછા દેવાવાળા (Low Debt) શેર્સ</strong> પસંદ કર્યા છે, જેમાં <strong>પ્રથમ ૫ શેર્સનું ત્રિમાસિક (Quarterly) રિઝલ્ટ</strong> સૌથી શાનદાર આવ્યું છે અને <strong>બીજા ૫ શેર્સનું વાર્ષિક (Annual) રિઝલ્ટ</strong> મજબૂત છે.
+            આજના આ ખાસ રિપોર્ટમાં આપણે Screener અને Moneycontrol પરથી બધા શેર્સનું સ્કેનિંગ કરીને એવા <strong>શ્રેષ્ઠ અને ઓછા દેવાવાળા (Low Debt) શેર્સ</strong> પસંદ કર્યા છે, જેમાં <strong>પ્રથમ ભાગમાં ત્રિમાસિક (Quarterly) બેસ્ટ રિઝલ્ટ</strong> ધરાવતા શેર્સ અને <strong>બીજા ભાગમાં વાર્ષિક (Annual) મજબૂત રિઝલ્ટ</strong> ધરાવતા શેર્સ સામેલ છે.
         </p>
 
-        <h3 style="color:#0f172a; margin-top:25px;">⚡ ક્વિક વેબ સ્ટોરી (Top 10 Stocks Quick Web Story)</h3>
+        <h3 style="color:#0f172a; margin-top:25px;">⚡ ક્વિક વેબ સ્ટોરી (Quick Web Story Highlights)</h3>
         <div style="display:flex; gap:14px; overflow-x:auto; padding:10px 4px 18px 4px; scroll-snap-type:x mandatory;">
             {web_story_slides}
         </div>
 
         <h2 style="color:#0f172a; margin-top:28px; background:#eff6ff; padding:10px 15px; border-left:5px solid #1a73e8; border-radius:6px;">
-            🚀 ભાગ ૧: ત્રિમાસિક (Quarterly) બેસ્ટ રિઝલ્ટ ધરાવતા ટોપ 5 શેર્સ
+            🚀 ભાગ ૧: ત્રિમાસિક (Quarterly) બેસ્ટ રિઝલ્ટ ધરાવતા ટોપ શેર્સ
         </h2>
-        <figure style="text-align:center; background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:20px;">
-            <img src="data:image/png;base64,{q_chart_b64}" alt="Top 5 Quarterly Profit Growth Bar Chart" style="max-width:100%; border-radius:8px;" />
-        </figure>
+        {q_chart_html}
         {q_cards_html}
 
         <h2 style="color:#0f172a; margin-top:32px; background:#f0fdf4; padding:10px 15px; border-left:5px solid #16a34a; border-radius:6px;">
-            🏆 ભાગ ૨: વાર્ષિક (Annual) બેસ્ટ રિઝલ્ટ ધરાવતા ટોપ 5 શેર્સ
+            🏆 ભાગ ૨: વાર્ષિક (Annual) બેસ્ટ રિઝલ્ટ ધરાવતા ટોપ શેર્સ
         </h2>
-        <figure style="text-align:center; background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:20px;">
-            <img src="data:image/png;base64,{y_chart_b64}" alt="Top 5 Annual Profit Growth Bar Chart" style="max-width:100%; border-radius:8px;" />
-        </figure>
+        {y_chart_html}
         {y_cards_html}
 
         <div style="background:#f1f5f9; padding:15px; border-radius:10px; font-size:13px; color:#475569; margin-top:25px;">
@@ -504,12 +506,12 @@ def build_complete_post(q_stocks, q_analyses, y_stocks, y_analyses, q_chart_b64,
         </div>
     </article>
     """
-    return dynamic_title, full_html, seo_keywords
+    return dynamic_title, full_html
 
 # ==========================================
-# 7. BLOGGER AUTO-PUBLISHER
+# 8. BLOGGER AUTO-PUBLISHER
 # ==========================================
-def publish_to_blogger(title, html_content, labels):
+def publish_to_blogger(title, html_content):
     token_url = "https://oauth2.googleapis.com/token"
     payload = {
         "client_id": CLIENT_ID,
@@ -526,12 +528,14 @@ def publish_to_blogger(title, html_content, labels):
     api_url = f"https://www.googleapis.com/blogger/v3/blogs/{BLOG_ID}/posts/"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     
+    safe_labels = ["Stock Market", "Quarterly Results", "Low Debt Stocks", "Multibagger", "MarketMunafa"]
+    
     post_data = {
-        "title": title,
+        "title": title[:95],
         "content": html_content,
-        "labels": labels[:15]
+        "labels": safe_labels
     }
-    post_res = requests.post(api_url, json=post_data, headers=headers, timeout=20)
+    post_res = requests.post(api_url, json=post_data, headers=headers, timeout=25)
     if post_res.status_code in [200, 201]:
         print(f"✅ સફળતાપૂર્વક MarketMunafa બ્લોગ પર પોસ્ટ લાઈવ થઈ ગઈ! URL: {post_res.json().get('url')}")
     else:
@@ -552,19 +556,19 @@ if __name__ == "__main__":
         y_analyses = [analyze_and_double_check_stock(s, "Annual Best Result") for s in top_5_y]
 
         print("📊 2. બંને સ્તંભ આલેખ (Bar Charts) અને તમારા ફોટા + લખાણ સાથેનું થમ્બનેલ બની રહ્યું છે...")
-        q_chart_b64 = generate_bar_chart_base64(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "#1a73e8")
-        y_chart_b64 = generate_bar_chart_base64(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "#16a34a")
+        q_chart_url = generate_bar_chart_url(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "#1a73e8", "q_chart.png")
+        y_chart_url = generate_bar_chart_url(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "#16a34a", "y_chart.png")
         
-        thumb_b64 = generate_thumbnail_with_author_photo(
+        thumb_url = generate_thumbnail_url(
             [s['name'] for s in top_5_q],
             [s['name'] for s in top_5_y]
         )
 
         today_str = get_ist_now().strftime("%B %d, %Y | %I:%M %p IST")
-        title, html_body, keywords = build_complete_post(
+        title, html_body = build_complete_post(
             top_5_q, q_analyses, top_5_y, y_analyses,
-            q_chart_b64, y_chart_b64, thumb_b64, today_str
+            q_chart_url, y_chart_url, thumb_url, today_str
         )
 
         print("🚀 3. Blogger પર પોસ્ટ પબ્લિશ થઈ રહી છે...")
-        publish_to_blogger(title, html_body, keywords)
+        publish_to_blogger(title, html_body)
