@@ -2,10 +2,10 @@ name: MarketMunafa Auto Post (Top 10 Low-Debt Stocks)
 
 on:
   schedule:
-    # દરરોજ ભારતીય સમય (IST) મુજબ સવારે 9:30 અને સાંજે 6:30 વાગ્યે ઓટોમેટિક ચાલશે
+    # દરરોજ ભારતીય સમય (IST) મુજબ સવારે 9:30 અને સાંજે 6:30 વાગ્યે ચાલશે
     - cron: '0 4 * * *'     # 09:30 AM IST
     - cron: '0 13 * * *'    # 06:30 PM IST
-  workflow_dispatch:        # તમે જાતે 'Run workflow' દબાવીને ગમે ત્યારે ચલાવી શકો છો
+  workflow_dispatch:        # જાતે 'Run workflow' દબાવીને ગમે ત્યારે ચલાવી શકાય
 
 permissions:
   contents: read
