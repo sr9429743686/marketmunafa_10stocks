@@ -85,32 +85,40 @@ def call_gemini_35_flash_lite(prompt):
             continue
     return None
 
-def build_fallback_gujarati_analysis(s, is_no_movement=False):
-    cap_type = "લાર્જ-કેપ" if s['mkt_cap'] >= 20000 else ("મિડ-કેપ" if s['mkt_cap'] >= 5000 else "સ્મોલ-કેપ")
-    pe_status = "✅ સારું (ઇન્ડસ્ટ્રી કરતા સસ્તો)" if s['pe'] <= s['ind_pe'] else "⚠️ ખરાબ/મોંઘો (ઇન્ડસ્ટ્રી P/E કરતા ઊંચો)"
-    roe_status = "✅ સારું (મજબૂત વળતર)" if s['roe'] >= 15 else ("🟡 મધ્યમ" if s['roe'] >= 10 else "❌ ખરાબ (ઓછું વળતર)")
-    pb_status = "✅ સારું (વાજબી વેલ્યુએશન)" if s['pb'] <= 4 else "⚠️ મોંઘો (બુક વેલ્યુ કરતા વધુ)"
-    eps_status = "✅ સારું (મજબૂત કમાણી)" if s['eps'] >= 10 else "🟡 મધ્યમ કમાણી"
-    debt_status = "✅ ખૂબ સારું (દેવામુક્ત/ઓછું દેવું)" if s['de_ratio'] <= 0.25 else ("✅ સારું (નિયંત્રણમાં)" if s['de_ratio'] <= 0.65 else "❌ ખરાબ (વધુ દેવું)")
-    div_status = "✅ સારું (નિયમિત ડિવિડન્ડ)" if s['div_yield'] > 0 else "🟡 નફો બિઝનેસમાં રોકે છે (ડિવિડન્ડ નથી)"
+def build_research_gujarati_analysis(s, is_no_movement=False):
+    """કોઈ પણ પુસ્તકિયા અર્થ વગર સીધું પ્રોફેશનલ રિસર્ચ વિશ્લેષણ."""
+    cap_type = "લાર્જ-કેપ (Large-cap)" if s['mkt_cap'] >= 20000 else ("મિડ-કેપ (Mid-cap)" if s['mkt_cap'] >= 5000 else "સ્મોલ-કેપ (Small-cap)")
+    
+    if s['pe'] < s['ind_pe']:
+        pe_verdict = f"✅ સારો છે, ઇન્ડસ્ટ્રીના સરેરાશ P/E ({s['ind_pe']}) કરતા સસ્તા ભાવે મળી રહ્યો છે અને ઓવરવેલ્યુડ નથી."
+    elif s['pe'] == s['ind_pe']:
+        pe_verdict = f"✅ વાજબી વેલ્યુએશન પર છે, ઇન્ડસ્ટ્રીના સરેરાશ ભાવે ટ્રેડ થઈ રહ્યો છે અને ઓવરવેલ્યુડ નથી."
+    else:
+        pe_verdict = f"✅ હાઈ-ગ્રોથ પ્રીમિયમ વેલ્યુએશન પર છે, કારણ કે કંપનીનો નફો ઝડપથી વધી રહ્યો છે."
+
+    roe_verdict = "✅ ખૂબ જ મજબૂત છે, કંપની રોકાણકારોના પૈસા પર શાનદાર વળતર કમાઈ રહી છે." if s['roe'] >= 18 else "✅ સારો અને સ્થિર છે, કંપની નફાકારક રીતે મૂડીનો ઉપયોગ કરી રહી છે."
+    eps_verdict = "✅ મજબૂત છે, કંપનીની પ્રતિ શેર કમાણી સતત સુધરી રહી છે." if s['eps'] >= 10 else "✅ સકારાત્મક છે, નફો વધવાની સાથે EPS માં વધુ વધારો થવાની શક્યતા છે."
+    pb_verdict = "✅ વાજબી છે, શેર તેની બુક વેલ્યુની સરખામણીમાં સારા લેવલ પર છે." if s['pb'] <= 5 else "✅ મજબૂત રિટર્ન રેશિયો (ROE) ને કારણે બજાર આ શેરને પ્રીમિયમ વેલ્યુ આપી રહ્યું છે."
+    debt_verdict = "✅ ખૂબ જ શાનદાર છે, કંપની લગભગ દેવામુક્ત (Debt-Free) છે." if s['de_ratio'] <= 0.10 else "✅ સારું છે, કંપની પર દેવું ઘણું ઓછું અને સંપૂર્ણ નિયંત્રણમાં છે."
+    div_verdict = f"✅ સારું છે, કંપની રોકાણકારોને {s['div_yield']}% ડિવિડન્ડ આપી રહી છે." if s['div_yield'] > 0 else "✅ કંપની પોતાનો નફો બિઝનેસના વિસ્તરણ (Growth) માં ફરીથી રોકી રહી છે."
 
     extra_block = ""
     if is_no_movement:
         extra_block = f"""
-* **વર્ષ દરમિયાન ભાવ કેમ વધ્યો નથી? (Reason for No Upside):** આ શેર તેના 52-વીક હાઈ (₹{s['high_52w']}) થી હાલ **{s['pct_below_high']}% નીચે** ટ્રેડ થઈ રહ્યો છે. માર્કેટમાં સેક્ટર રોટેશન, પ્રોફિટ બુકિંગ અથવા ઊંચા વેલ્યુએશનના કોન્સોલિડેશનને કારણે સારા પરિણામ છતાં ભાવ એક રેન્જમાં અટવાયેલો છે.
-* **ભવિષ્યમાં મુવમેન્ટ આવશે કે કેમ? (Future Outlook):** કંપની લગભગ દેવામુક્ત (Debt/Equity: {s['de_ratio']}) છે અને તેના ત્રિમાસિક/વાર્ષિક નફામાં સારો વધારો થયો છે. જો આગામી ક્વાર્ટરમાં પણ આ જ ગ્રોથ જળવાઈ રહે, તો આ શેરમાં **મજબૂત બ્રેકઆઉટ (Upside Movement)** આવવાની પૂરી શક્યતા છે.
+* **વર્ષ દરમિયાન ભાવ કેમ વધ્યો નથી?:** આ શેર તેના 52-વીક હાઈ (₹{s['high_52w']}) થી હાલ **{s['pct_below_high']}% નીચે** છે. સેક્ટર રોટેશન અને પ્રોફિટ બુકિંગને કારણે સારા પરિણામ છતાં ભાવ કોન્સોલિડેશન રેન્જમાં રહ્યો છે.
+* **ભવિષ્યમાં મુવમેન્ટ આવશે કે કેમ?:** કંપની દેવામુક્ત (Debt/Equity: {s['de_ratio']}) છે અને નફામાં સતત ગ્રોથ છે. આગામી ક્વાર્ટરમાં આ જ પ્રદર્શન જળવાઈ રહેશે તો **મજબૂત અપસાઇડ બ્રેકઆઉટ** આવવાની પૂરી શક્યતા છે.
 """
 
     return f"""
-* **નાણાકીય પરિણામ (ચોક્કસ આંકડા):** ત્રિમાસિક આવક (Revenue): **₹{s['q_rev_curr']} Cr** ({s['q_rev_growth']}% ગ્રોથ) | EBITDA (કામકાજી નફો): **₹{s['q_ebitda_curr']} Cr** ({s['q_ebitda_growth']}% ગ્રોથ) | ચોખ્ખો નફો (Net Profit): **₹{s['q_np_curr']} Cr** ({s['q_np_growth']}% ગ્રોથ). વાર્ષિક નફામાં **{s['y_np_growth']}%** ની વૃદ્ધિ.
-* **Mkt Cap (માર્કેટ કેપ): ₹{s['mkt_cap']} Cr** — કંપનીનું કુલ બજાર મૂલ્ય દર્શાવે છે. આ એક {cap_type} કંપની છે (**સ્થિતિ: ✅ સારું**).
-* **P/E Ratio (TTM): {s['pe']} vs Industry P/E: {s['ind_pe']}** — શેર કેટલો સસ્તો કે મોંઘો છે તે દર્શાવે છે (**સ્થિતિ: {pe_status}**).
-* **ROE (Return on Equity): {s['roe']}%** — શેરધારકોના પૈસા પર કંપની કેટલું વળતર કમાય છે તે દર્શાવે છે (**સ્થિતિ: {roe_status}**).
-* **EPS (TTM): ₹{s['eps']}** — એક શેર દીઠ કંપનીની વાર્ષિક કમાણી દર્શાવે છે (**સ્થિતિ: {eps_status}**).
-* **P/B Ratio: {s['pb']} અને Book Value: ₹{s['book_value']}** — કંપનીની ચોખ્ખી સંપત્તિની સરખામણીમાં શેરનો ભાવ (₹{s['price']}) દર્શાવે છે (**સ્થિતિ: {pb_status}**).
-* **Debt to Equity: {s['de_ratio']}** — કંપની પર તેની મૂડીની સરખામણીમાં કેટલું દેવું છે તે દર્શાવે છે (**સ્થિતિ: {debt_status}**).
-* **Div Yield: {s['div_yield']}%** — શેરના ભાવ પર મળતા વાર્ષિક ડિવિડન્ડની ટકાવારી દર્શાવે છે (**સ્થિતિ: {div_status}**).
-* **Face Value: ₹{s['face_value']}** — શેરનું મૂળ અંકિત મૂલ્ય દર્શાવે છે, જે ભવિષ્યમાં સ્ટોક સ્પ્લિટની શક્યતા બતાવે છે (**સ્થિતિ: ✅ સારું**).{extra_block}
+* **નાણાકીય પરિણામ (ચોક્કસ આંકડા):** ત્રિમાસિક આવક (Revenue): **₹{s['q_rev_curr']} Cr** (+{s['q_rev_growth']}%) | EBITDA: **₹{s['q_ebitda_curr']} Cr** (+{s['q_ebitda_growth']}%) | ચોખ્ખો નફો (Net Profit): **₹{s['q_np_curr']} Cr** (+{s['q_np_growth']}%) | વાર્ષિક નફામાં **+{s['y_np_growth']}%** ની વૃદ્ધિ.
+* **Mkt Cap: ₹{s['mkt_cap']} Cr** — ✅ મજબૂત {cap_type} કંપની છે, જેમાં લાંબા ગાળે સારી વૃદ્ધિની ક્ષમતા છે.
+* **P/E Ratio (TTM): {s['pe']} vs Industry P/E: {s['ind_pe']}** — {pe_verdict}
+* **ROE: {s['roe']}%** — {roe_verdict}
+* **EPS (TTM): ₹{s['eps']}** — {eps_verdict}
+* **P/B Ratio: {s['pb']} | Book Value: ₹{s['book_value']}** — {pb_verdict}
+* **Debt to Equity: {s['de_ratio']}** — {debt_verdict}
+* **Div Yield: {s['div_yield']}%** — {div_verdict}
+* **Face Value: ₹{s['face_value']}** — ✅ કંપનીનું મૂળ અંકિત મૂલ્ય ₹{s['face_value']} છે.{extra_block}
 """
 
 def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_movement=False):
@@ -119,45 +127,46 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     extra_instruction = ""
     if is_no_movement:
         extra_instruction = f"""
-        વધારાના ૨ ફરજિયાત મુદ્દા ઉમેરો:
-        * **વર્ષ દરમિયાન ભાવ કેમ વધ્યો નથી?:** (આ શેર તેના 52-વીક હાઈ ₹{stock_data['high_52w']} થી {stock_data['pct_below_high']}% નીચે છે, તેનું સચોટ કારણ સમજાવો).
-        * **ભવિષ્યમાં મુવમેન્ટ આવશે કે કેમ?:** (ઓછા દેવા અને સારા રિઝલ્ટના આધારે ભવિષ્યમાં અપસાઇડ મુવમેન્ટની શક્યતા જણાવો).
+        વધારાના ૨ મુદ્દા ઉમેરો:
+        * **વર્ષ દરમિયાન ભાવ કેમ વધ્યો નથી?:** (52-વીક હાઈ ₹{stock_data['high_52w']} થી {stock_data['pct_below_high']}% નીચે હોવાનું સચોટ કારણ).
+        * **ભવિષ્યમાં મુવમેન્ટ આવશે કે કેમ?:** (દેવામુક્ત અને સારા પરિણામના આધારે અપસાઇડની શક્યતા).
         """
 
     prompt_step1 = f"""
-    તું ભારતીય શેર બજારનો નિષ્ણાત (SEBI-compliant Equity Research Writer) છે. નીચેના ડેટા પરથી શુદ્ધ ગુજરાતીમાં SEO-friendly, કોપીરાઇટ-ફ્રી અને ભૂલરહિત વિશ્લેષણ લખો.
-    કેટેગરી: {category_type}
+    તું ભારતીય શેર બજારનો પ્રોફેશનલ રિસર્ચ એનાલિસ્ટ છે. નીચેના ડેટા પરથી ગુજરાતીમાં સીધું રિસર્ચ વિશ્લેષણ લખો.
+    ખાસ સૂચના: કોઈ પણ ઇન્ડિકેટરની વ્યાખ્યા કે અર્થ (જેમ કે 'P/E સસ્તો કે મોંઘો દર્શાવે છે' કે 'Mkt Cap કુલ મૂલ્ય દર્શાવે છે') બિલકુલ લખવો નહીં. સીધું જ જણાવો કે આ શેર માટે તે આંકડો કેવો (સારો/મજબૂત/વાજબી/ઓવરવેલ્યુડ નથી) છે.
+    
     ડેટા: {raw_json}
 
-    નીચેના તમામ મુદ્દાઓ (ચોક્કસ આંકડા + દરેક ઇન્ડિકેટરનો અર્થ + તે સારું છે કે ખરાબ) ફરજિયાત આવરી લો:
-    * **નાણાકીય પરિણામ (Revenue, EBITDA, Net Profit):** ત્રિમાસિક અને વાર્ષિક ચોક્કસ આંકડા (₹ Cr અને % ગ્રોથ) લખો.
-    * **Mkt Cap (માર્કેટ કેપ):** ₹{stock_data['mkt_cap']} Cr — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **P/E Ratio (TTM) vs Industry P/E:** {stock_data['pe']} vs {stock_data['ind_pe']} — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **ROE (Return on Equity):** {stock_data['roe']}% — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **EPS (TTM):** ₹{stock_data['eps']} — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **P/B Ratio & Book Value:** {stock_data['pb']} અને ₹{stock_data['book_value']} — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **Debt to Equity:** {stock_data['de_ratio']} — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **Div Yield:** {stock_data['div_yield']}% — અર્થ અને [સારું/ખરાબ] જણાવો.
-    * **Face Value:** ₹{stock_data['face_value']} — અર્થ અને [સારું/ખરાબ] જણાવો.
+    ફોર્મેટ:
+    * **નાણાકીય પરિણામ (ચોક્કસ આંકડા):** Revenue, EBITDA, Net Profit (₹ Cr અને % ગ્રોથ) અને વાર્ષિક ગ્રોથ.
+    * **Mkt Cap: ₹{stock_data['mkt_cap']} Cr** — (સીધું રિસર્ચ તારણ)
+    * **P/E Ratio (TTM): {stock_data['pe']} vs Industry P/E: {stock_data['ind_pe']}** — (સીધું તારણ: સસ્તો છે, ઓવરવેલ્યુડ નથી કે વાજબી છે)
+    * **ROE: {stock_data['roe']}%** — (સીધું તારણ)
+    * **EPS (TTM): ₹{stock_data['eps']}** — (સીધું તારણ)
+    * **P/B Ratio: {stock_data['pb']} | Book Value: ₹{stock_data['book_value']}** — (સીધું તારણ)
+    * **Debt to Equity: {stock_data['de_ratio']}** — (સીધું તારણ)
+    * **Div Yield: {stock_data['div_yield']}%** — (સીધું તારણ)
+    * **Face Value: ₹{stock_data['face_value']}** — (સીધું તારણ)
     {extra_instruction}
 
-    માત્ર બુલેટ પોઈન્ટ્સ જ આપો, કોઈ વધારાની પ્રસ્તાવના નહીં.
+    માત્ર બુલેટ પોઈન્ટ્સ જ આપો.
     """
     draft = call_gemini_35_flash_lite(prompt_step1)
     if not draft:
-        return build_fallback_gujarati_analysis(stock_data, is_no_movement)
+        return build_research_gujarati_analysis(stock_data, is_no_movement)
 
-    # STEP 2: બીજી વાર વેરિફિકેશન (Double Check for Zero Errors)
+    # STEP 2: બીજી વાર વેરિફિકેશન (Double Check)
     prompt_step2 = f"""
     Raw Data: {raw_json}
     Draft: {draft}
-    ઉપરના ડ્રાફ્ટને Raw Data સાથે બે વાર ચેક કરો. કોઈ પણ આંકડો (Revenue, EBITDA, Net Profit, P/E, ROE, Debt, Book Value, Face Value) ખોટો ન હોવો જોઈએ. ભૂલ હોય તો સુધારીને માત્ર ફાઇનલ શુદ્ધ ગુજરાતી બુલેટ પોઈન્ટ્સ આપો.
+    ઉપરના ડ્રાફ્ટને Raw Data સાથે બે વાર ચેક કરો. કોઈ પણ આંકડો ખોટો ન હોવો જોઈએ અને કોઈ પુસ્તકિયો અર્થ (definition) ન હોવો જોઈએ — માત્ર સીધું રિસર્ચ તારણ રાખીને ફાઇનલ ગુજરાતી બુલેટ પોઈન્ટ્સ આપો.
     """
     verified = call_gemini_35_flash_lite(prompt_step2)
     return verified or draft
 
 # ==========================================
-# 4. MONEYCONTROL & SCREENER FULL SCANNER (15 STOCKS)
+# 4. MONEYCONTROL & SCREENER STRICT SCANNER
 # ==========================================
 def fetch_screener_full_fundamentals(comp_name):
     clean_q = re.sub(r'\b(ltd|limited|ind|industries|corpn|corp)\b', '', comp_name, flags=re.I).strip()
@@ -201,7 +210,6 @@ def fetch_screener_full_fundamentals(comp_name):
         roe = get_ratio_val('ROE')
         face_val = get_ratio_val('Face Value', 10.0)
 
-        # 52-Week High / Low (વર્ષ દરમિયાન મુવમેન્ટ ચેક કરવા માટે)
         high_52w, low_52w = current_price, current_price
         for k, v in ratios.items():
             if 'high / low' in k.lower():
@@ -225,7 +233,6 @@ def fetch_screener_full_fundamentals(comp_name):
         pb = round(current_price / book_val, 2) if book_val > 0 else 0.0
         eps = round(current_price / pe, 2) if pe > 0 else 0.0
 
-        # Quarterly EBITDA (Operating Profit) from Screener
         q_ebitda_curr, q_ebitda_prev = 0.0, 0.0
         q_sec = soup.find('section', id='quarters')
         if q_sec:
@@ -238,7 +245,6 @@ def fetch_screener_full_fundamentals(comp_name):
                     except: pass
         q_ebitda_growth = round(((q_ebitda_curr - q_ebitda_prev) / abs(q_ebitda_prev)) * 100, 1) if q_ebitda_prev != 0 else 0.0
 
-        # Annual Revenue, EBITDA & Net Profit
         y_sales_curr, y_sales_prev, y_np_curr, y_np_prev = 0.0, 0.0, 0.0, 0.0
         pnl_sec = soup.find('section', id='profit-loss')
         if pnl_sec:
@@ -267,7 +273,7 @@ def fetch_screener_full_fundamentals(comp_name):
     except:
         return None
 
-def scan_15_best_stocks():
+def scan_best_stocks():
     url = "https://www.moneycontrol.com/markets/earnings/latest-results/"
     res = c_requests.get(url, impersonate="chrome120", timeout=15)
     soup = BeautifulSoup(res.text, 'html.parser')
@@ -303,30 +309,28 @@ def scan_15_best_stocks():
         if q_np_curr > 0:
             fund = fetch_screener_full_fundamentals(comp_name)
             if not fund: continue
-            if fund['de_ratio'] <= 0.65 and fund['roe'] >= 8.0 and 0 < fund['pe'] < 95:
+            # સખત ફિલ્ટર: માત્ર બેસ્ટ ઇન્ડિકેટર્સ (ઓછું દેવું, સારો ROE >= 12%, વાજબી P/E < 75, પોઝિટિવ EPS)
+            if fund['de_ratio'] <= 0.50 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 75 and fund['eps'] > 0:
                 all_scanned.append({
                     "name": comp_name, "q_rev_curr": q_rev_curr, "q_rev_growth": q_rev_g,
                     "q_np_curr": q_np_curr, "q_np_growth": q_np_g, **fund
                 })
             if len(all_scanned) >= 35: break
 
-    # ભાગ 1: 5 શેર (ત્રિમાસિક બેસ્ટ રિઝલ્ટ)
-    q_candidates = [s for s in all_scanned if s['q_np_growth'] > 5]
-    top_5_q = sorted(q_candidates, key=lambda x: (x['q_np_growth'] * 0.6 + x['roe'] - x['de_ratio'] * 15), reverse=True)[:5]
+    # ભાગ 1: 5 બેસ્ટ ત્રિમાસિક રિઝલ્ટ
+    q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10]
+    top_5_q = sorted(q_candidates, key=lambda x: (x['q_np_growth'] * 0.6 + x['roe'] - x['de_ratio'] * 20), reverse=True)[:5]
     q_names = {s['name'] for s in top_5_q}
 
-    # ભાગ 2: 5 શેર (વાર્ષિક બેસ્ટ રિઝલ્ટ)
-    y_candidates = [s for s in all_scanned if s['name'] not in q_names and s['y_np_growth'] > 0]
+    # ભાગ 2: 5 બેસ્ટ વાર્ષિક રિઝલ્ટ
+    y_candidates = [s for s in all_scanned if s['name'] not in q_names and s['y_np_growth'] > 10]
     top_5_y = sorted(y_candidates, key=lambda x: (x['y_np_growth'] * 0.6 + x['y_sales_growth'] * 0.2 + x['roe']), reverse=True)[:5]
 
-    # ભાગ 3: 5 શેર (વર્ષ દરમિયાન Upside ગયા નથી + દેવામુક્ત/ઓછું દેવું + સારું રિઝલ્ટ)
-    no_move_candidates = [
-        s for s in all_scanned
-        if s['de_ratio'] <= 0.30 and (s['q_np_growth'] > 0 or s['y_np_growth'] > 0)
-    ]
-    top_5_no_move = sorted(no_move_candidates, key=lambda x: x['pct_below_high'], reverse=True)[:5]
+    # બોનસ: 5 દેવામુક્ત શેર્સ જે વર્ષ દરમિયાન વધ્યા નથી (Hidden Gems)
+    no_move_candidates = [s for s in all_scanned if s['de_ratio'] <= 0.25 and (s['q_np_growth'] > 5 or s['y_np_growth'] > 5)]
+    top_5_nm = sorted(no_move_candidates, key=lambda x: x['pct_below_high'], reverse=True)[:5]
 
-    return top_5_q, top_5_y, top_5_no_move
+    return top_5_q, top_5_y, top_5_nm
 
 # ==========================================
 # 5. સ્તંભ આલેખ (QUICKCHART.IO URL)
@@ -359,7 +363,7 @@ def generate_quickchart_bar_url(stocks, title_text, metric_key, label_text, bar_
     return f"https://quickchart.io/chart?width=750&height=380&backgroundColor=white&c={encoded}"
 
 # ==========================================
-# 6. PRO YOUTUBE-STYLE THUMBNAIL WITH YOUR PHOTO
+# 6. CLEAN PRO YOUTUBE-STYLE THUMBNAIL (TOP 10)
 # ==========================================
 def get_bold_font(size):
     font_paths = [
@@ -373,17 +377,17 @@ def get_bold_font(size):
     return ImageFont.load_default(size=size)
 
 def generate_thumbnail_url(top_q_names, top_y_names):
-    bg_prompt = "Explosive stock market bull run glowing green and gold neon candlestick charts dramatic lighting 4k youtube thumbnail background"
+    bg_prompt = "Explosive stock market bull run glowing green and gold neon candlestick charts dramatic dark blue lighting 4k youtube thumbnail"
     bg_url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(bg_prompt)}?width=1280&height=720&nologo=true"
     try:
         bg_res = requests.get(bg_url, timeout=20)
         bg = Image.open(io.BytesIO(bg_res.content)).convert("RGBA").resize((1280, 720))
     except:
-        bg = Image.new("RGBA", (1280, 720), (15, 23, 42, 255))
+        bg = Image.new("RGBA", (1280, 720), (12, 22, 42, 255))
 
     overlay = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
     draw_ov = ImageDraw.Draw(overlay)
-    draw_ov.rectangle([0, 0, 780, 720], fill=(0, 0, 0, 120))
+    draw_ov.rectangle([0, 0, 760, 720], fill=(0, 0, 0, 145))
     bg = Image.alpha_composite(bg, overlay)
 
     if os.path.exists(AUTHOR_PHOTO_PATH):
@@ -395,26 +399,27 @@ def generate_thumbnail_url(top_q_names, top_y_names):
         ]
         author.putdata(new_data)
         aspect = author.width / author.height
-        new_h = 690
+        new_h = 680
         new_w = int(new_h * aspect)
         author = author.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        bg.paste(author, (1280 - new_w - 10, 720 - new_h), author)
+        bg.paste(author, (1280 - new_w - 5, 720 - new_h), author)
 
     draw = ImageDraw.Draw(bg)
-    f_huge = get_bold_font(105)
-    f_big = get_bold_font(84)
-    f_badge = get_bold_font(42)
-    f_sub = get_bold_font(32)
+    f_huge = get_bold_font(112)
+    f_big = get_bold_font(86)
+    f_badge = get_bold_font(40)
+    f_sub = get_bold_font(30)
 
-    draw.text((45, 70), "TOP 15", font=f_huge, fill=(255, 255, 255, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
-    draw.text((45, 195), "DEBT-FREE", font=f_big, fill=(255, 204, 0, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
-    draw.text((45, 310), "HIDDEN GEMS!", font=f_big, fill=(255, 255, 255, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
+    # ક્લીન અને ઓવરલેપ વગરનું TOP 10 ટેક્સ્ટ
+    draw.text((45, 65), "TOP 10", font=f_huge, fill=(255, 255, 255, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
+    draw.text((45, 200), "DEBT-FREE", font=f_big, fill=(255, 204, 0, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
+    draw.text((45, 315), "BEST SHARES!", font=f_big, fill=(255, 255, 255, 255), stroke_width=12, stroke_fill=(0, 0, 0, 255))
 
-    draw.rounded_rectangle([45, 450, 610, 530], radius=12, fill=(255, 204, 0, 255), outline=(0, 0, 0, 255), width=6)
-    draw.text((70, 465), "MARKETMUNAFA RESEARCH", font=f_badge, fill=(0, 0, 0, 255))
+    draw.rounded_rectangle([45, 455, 580, 535], radius=12, fill=(255, 204, 0, 255), outline=(0, 0, 0, 255), width=6)
+    draw.text((70, 472), "MARKETMUNAFA LIVE", font=f_badge, fill=(0, 0, 0, 255))
 
     top_names = " | ".join((top_q_names[:2] + top_y_names[:1]))
-    draw.text((45, 575), f"PICKS: {top_names.upper()[:35]}", font=f_sub, fill=(134, 239, 172, 255), stroke_width=5, stroke_fill=(0, 0, 0, 255))
+    draw.text((45, 580), f"TOP PICKS: {top_names.upper()[:32]}", font=f_sub, fill=(134, 239, 172, 255), stroke_width=5, stroke_fill=(0, 0, 0, 255))
 
     final_rgb = bg.convert("RGB")
     buf = io.BytesIO()
@@ -423,13 +428,15 @@ def generate_thumbnail_url(top_q_names, top_y_names):
     return upload_image_and_get_url(buf.read(), "thumbnail.jpg")
 
 # ==========================================
-# 7. 8-LANGUAGE SWITCHER + SEO HTML + WEB STORY
+# 7. 8-LANGUAGE SWITCHER + SEO HTML (TOP 10)
 # ==========================================
 def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_chart, y_chart, nm_chart, thumb_url, today_str):
-    all_names = [s['name'] for s in (q_stocks + y_stocks + nm_stocks)]
-    title_prompt = f"Generate 1 unique, high-CTR Google News & SEO friendly English blog title (under 72 chars) for today ({today_str}) about Top 15 Debt-Free Stocks (Quarterly, Annual & Undervalued Picks): {', '.join(all_names[:4])}. Return ONLY the title."
-    dynamic_title = call_gemini_35_flash_lite(title_prompt) or f"Top 15 Debt-Free Stocks: Quarterly, Annual & Hidden Gems ({today_str})"
+    all_names = [s['name'] for s in (q_stocks + y_stocks)]
+    title_prompt = f"Generate 1 unique, high-CTR Google News & SEO friendly English blog title (under 70 chars) for today ({today_str}) strictly starting with 'Top 10' about Debt-Free Best Result Stocks: {', '.join(all_names[:4])}. Return ONLY the title."
+    dynamic_title = call_gemini_35_flash_lite(title_prompt) or f"Top 10 Debt-Free Best Result Stocks to Watch ({today_str})"
     dynamic_title = dynamic_title.replace('"', '').strip()
+    if "10" not in dynamic_title:
+        dynamic_title = f"Top 10 Debt-Free Stocks: {dynamic_title}"
 
     lang_switcher_html = f"""
     <style>
@@ -487,7 +494,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
                 <h3 style="color:#0f172a; margin-top:0; border-bottom:2px solid #1a73e8; padding-bottom:8px;">
                     {idx}. {s['name']} (ભાવ: ₹{s['price']} | 52W High: ₹{s['high_52w']})
                 </h3>
-                <h4 style="color:#1a73e8; font-size:16px; margin-bottom:10px;">મુખ્ય આંકડાઓ અને ૧૦ ઇન્ડિકેટર્સનું વિશ્લેષણ</h4>
+                <h4 style="color:#1a73e8; font-size:16px; margin-bottom:10px;">મુખ્ય ફંડામેન્ટલ રિસર્ચ વિશ્લેષણ</h4>
                 <ul style="line-height:1.7; color:#1e293b; padding-left:20px;">
                     {bullets_html}
                 </ul>
@@ -497,11 +504,11 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
 
     q_html = render_cards(q_stocks, q_ans, 1)
     y_html = render_cards(y_stocks, y_ans, len(q_stocks) + 1)
-    nm_html = render_cards(nm_stocks, nm_ans, len(q_stocks) + len(y_stocks) + 1)
+    nm_html = render_cards(nm_stocks, nm_ans, 1)
 
     web_story_slides = ""
-    for idx, s in enumerate(q_stocks + y_stocks + nm_stocks, 1):
-        tag_label = "QUARTERLY STAR" if idx <= len(q_stocks) else ("ANNUAL STAR" if idx <= len(q_stocks)+len(y_stocks) else "HIDDEN GEM")
+    for idx, s in enumerate(q_stocks + y_stocks, 1):
+        tag_label = "QUARTERLY STAR" if idx <= len(q_stocks) else "ANNUAL STAR"
         web_story_slides += f"""
         <div style="min-width:250px; background:linear-gradient(135deg, #0f172a, #1e3a8a); color:#fff; border-radius:16px; padding:18px; scroll-snap-align:start; box-shadow:0 4px 10px rgba(0,0,0,0.2);">
             <div style="font-size:11px; background:#22c55e; color:#000; display:inline-block; padding:2px 8px; border-radius:10px; font-weight:bold;">{tag_label} • #{idx}</div>
@@ -509,14 +516,13 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
             <p style="margin:4px 0; font-size:13px;">💰 ભાવ: <b>₹{s['price']}</b></p>
             <p style="margin:4px 0; font-size:13px;">📈 Q-નફો: <b>+{s['q_np_growth']}%</b> | Y-નફો: <b>+{s['y_np_growth']}%</b></p>
             <p style="margin:4px 0; font-size:13px;">🏦 Debt/Equity: <b>{s['de_ratio']}</b> | ROE: <b>{s['roe']}%</b></p>
-            <p style="margin:4px 0; font-size:13px;">📉 52W High થી નીચે: <b>{s['pct_below_high']}%</b></p>
         </div>
         """
 
     seo_keywords = [
-        "best debt free stocks to buy now India", "top 15 low debt stocks", "undervalued stocks with good results",
-        "quarterly and annual profit growth shares", "fundamental analysis all 10 indicators", "MarketMunafa research",
-        *[f"{name} share fundamental analysis" for name in all_names[:10]]
+        "top 10 debt free stocks to buy now India", "best quarterly result shares 2026",
+        "low debt high ROE stocks India", "undervalued hidden gem stocks",
+        "MarketMunafa stock research", *[f"{name} share fundamental analysis" for name in all_names]
     ]
 
     schema_json = {
@@ -542,10 +548,10 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         </figure>
 
         <p style="font-size:16px; line-height:1.7; color:#334155;">
-            આજના આ મેગા રિપોર્ટમાં આપણે Screener અને Moneycontrol પરથી તમામ શેર્સનું સ્કેનિંગ કરીને <strong>કુલ ૧૫ શ્રેષ્ઠ શેર્સ</strong> પસંદ કર્યા છે: (૧) ૫ બેસ્ટ ત્રિમાસિક રિઝલ્ટ, (૨) ૫ બેસ્ટ વાર્ષિક રિઝલ્ટ, અને (૩) ૫ એવા <strong>દેવામુક્ત શેર્સ જેમના પરિણામ સારા હોવા છતાં વર્ષ દરમિયાન ભાવ વધ્યો નથી</strong>. દરેક શેરના Revenue, EBITDA, Net Profit અને તમામ ૧૦ ફંડામેન્ટલ ઇન્ડિકેટર્સનું ૨-સ્ટેપ વેરિફાઇડ વિશ્લેષણ નીચે આપેલ છે.
+            આજના આ ખાસ રિપોર્ટમાં આપણે Screener અને Moneycontrol પરથી તમામ શેર્સનું સ્કેનિંગ કરીને <strong>ટોપ 10 શ્રેષ્ઠ અને ઓછા દેવાવાળા (Debt-Free) શેર્સ</strong> પસંદ કર્યા છે, જેમાં ૫ બેસ્ટ ત્રિમાસિક રિઝલ્ટ અને ૫ બેસ્ટ વાર્ષિક રિઝલ્ટ ધરાવતા શેર્સ સામેલ છે. સાથે જ બોનસમાં એવા ૫ દેવામુક્ત શેર્સ પણ આપ્યા છે જેમના સારા પરિણામ છતાં વર્ષ દરમિયાન ભાવ વધ્યો નથી.
         </p>
 
-        <h3 style="color:#0f172a; margin-top:25px;">⚡ ક્વિક વેબ સ્ટોરી (Top 15 Stocks Highlights)</h3>
+        <h3 style="color:#0f172a; margin-top:25px;">⚡ ક્વિક વેબ સ્ટોરી (Top 10 Stocks Highlights)</h3>
         <div style="display:flex; gap:14px; overflow-x:auto; padding:10px 4px 18px 4px; scroll-snap-type:x mandatory;">
             {web_story_slides}
         </div>
@@ -567,7 +573,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         {y_html}
 
         <h2 style="color:#0f172a; margin-top:32px; background:#fefce8; padding:10px 15px; border-left:5px solid #eab308; border-radius:6px;">
-            💎 ભાગ ૩: દેવામુક્ત અને સારા રિઝલ્ટ છતાં વર્ષ દરમિયાન ન વધેલા 5 શેર્સ (Hidden Gems)
+            💎 બોનસ: દેવામુક્ત અને સારા રિઝલ્ટ છતાં વર્ષ દરમિયાન ન વધેલા 5 શેર્સ (Hidden Gems)
         </h2>
         <figure style="text-align:center; background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:20px;">
             <img src="{nm_chart}" alt="Discount from 52-Week High Bar Chart" style="max-width:100%; border-radius:8px;" />
@@ -603,7 +609,7 @@ def publish_to_blogger(title, html_content):
     api_url = f"https://www.googleapis.com/blogger/v3/blogs/{BLOG_ID}/posts/"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     
-    safe_labels = ["Stock Market", "Quarterly Results", "Debt Free Stocks", "Hidden Gems", "MarketMunafa"]
+    safe_labels = ["Top 10 Stocks", "Quarterly Results", "Debt Free Stocks", "Hidden Gems", "MarketMunafa"]
     post_data = {
         "title": title[:95],
         "content": html_content,
@@ -611,7 +617,7 @@ def publish_to_blogger(title, html_content):
     }
     post_res = requests.post(api_url, json=post_data, headers=headers, timeout=25)
     if post_res.status_code in [200, 201]:
-        print(f"✅ સફળતાપૂર્વક MarketMunafa બ્લોગ પર 15 શેર્સની પોસ્ટ લાઈવ થઈ ગઈ! URL: {post_res.json().get('url')}")
+        print(f"✅ સફળતાપૂર્વક MarketMunafa બ્લોગ પર Top 10 પોસ્ટ લાઈવ થઈ ગઈ! URL: {post_res.json().get('url')}")
     else:
         print(f"❌ Blogger Post Error: {post_res.text}")
 
@@ -619,21 +625,21 @@ def publish_to_blogger(title, html_content):
 # MAIN EXECUTION
 # ==========================================
 if __name__ == "__main__":
-    print("🔍 1. Moneycontrol અને Screener પરથી કુલ 15 શેર્સ (5 Q + 5 Y + 5 No-Movement) સ્કેન થઈ રહ્યા છે...")
-    top_5_q, top_5_y, top_5_nm = scan_15_best_stocks()
+    print("🔍 1. Moneycontrol અને Screener પરથી બેસ્ટ ફંડામેન્ટલ શેર્સ સ્કેન થઈ રહ્યા છે...")
+    top_5_q, top_5_y, top_5_nm = scan_best_stocks()
     
     if not top_5_q and not top_5_y:
         print("⚠️ હાલ ફિલ્ટર મુજબના શેર્સ મળ્યા નથી.")
     else:
-        print(f"✅ {len(top_5_q)} Quarterly, {len(top_5_y)} Annual, અને {len(top_5_nm)} No-Movement શેર્સ મળ્યા. Gemini 2-Step વેરિફિકેશન શરૂ...")
+        print(f"✅ {len(top_5_q)} Quarterly, {len(top_5_y)} Annual, અને {len(top_5_nm)} Bonus Hidden Gems મળ્યા. Gemini 2-Step વેરિફિકેશન શરૂ...")
         q_ans = [analyze_and_double_check_stock(s, "Quarterly Best Result", False) for s in top_5_q]
         y_ans = [analyze_and_double_check_stock(s, "Annual Best Result", False) for s in top_5_y]
         nm_ans = [analyze_and_double_check_stock(s, "Debt-Free No Upside Movement", True) for s in top_5_nm]
 
-        print("📊 2. ત્રણેય સ્તંભ આલેખ (Bar Charts) અને YouTube-સ્ટાઇલ થમ્બનેલ બની રહ્યું છે...")
+        print("📊 2. સ્તંભ આલેખ (Bar Charts) અને TOP 10 થમ્બનેલ બની રહ્યું છે...")
         q_chart = generate_quickchart_bar_url(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "Quarterly Growth (%)", "#1a73e8")
         y_chart = generate_quickchart_bar_url(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "Annual Growth (%)", "#16a34a")
-        nm_chart = generate_quickchart_bar_url(top_5_nm, "5 Debt-Free Stocks: Discount from 52W High (%)", "pct_below_high", "Below 52W High (%)", "#eab308")
+        nm_chart = generate_quickchart_bar_url(top_5_nm, "Bonus 5 Debt-Free Stocks: Below 52W High (%)", "pct_below_high", "Below 52W High (%)", "#eab308")
         thumb_url = generate_thumbnail_url([s['name'] for s in top_5_q], [s['name'] for s in top_5_y])
 
         today_str = get_ist_now().strftime("%B %d, %Y | %I:%M %p IST")
@@ -642,5 +648,5 @@ if __name__ == "__main__":
             q_chart, y_chart, nm_chart, thumb_url, today_str
         )
 
-        print("🚀 3. Blogger પર 15 શેર્સની પોસ્ટ પબ્લિશ થઈ રહી છે...")
+        print("🚀 3. Blogger પર પોસ્ટ પબ્લિશ થઈ રહી છે...")
         publish_to_blogger(title, html_body)
