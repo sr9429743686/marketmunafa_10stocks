@@ -38,13 +38,22 @@ BAD_NEWS_KEYWORDS = [
 def get_ist_now():
     return datetime.utcnow() + timedelta(hours=5, minutes=30)
 
+def fix_url(u):
+    """કોપી-પેસ્ટમાં લિંક બગડે તો પણ શુદ્ધ URL કાઢી આપશે."""
+    m = re.search(r'https?://[^\s"\'\]\)<>]+', str(u))
+    return m.group(0) if m else str(u).strip()
+
 # ==========================================
 # 2. MULTI-HOST IMAGE UPLOADER
 # ==========================================
 def upload_image_and_get_url(image_bytes, filename="thumbnail.jpg"):
+    uguu_url = "https://" + "uguu.se/upload"
+    catbox_url = "https://" + "catbox.moe/user/api.php"
+    fallback_img = "https://" + "image.pollinations.ai/prompt/Indian%20stock%20market%20bull%20run%20green%20chart%20finance%20news%204k?width=1280&height=720&nologo=true"
+
     try:
         res = requests.post(
-            "https://uguu.se/upload",
+            uguu_url,
             files={"files[]": (filename, image_bytes, "image/jpeg")},
             timeout=25
         )
@@ -57,7 +66,7 @@ def upload_image_and_get_url(image_bytes, filename="thumbnail.jpg"):
 
     try:
         res = requests.post(
-            "https://catbox.moe/user/api.php",
+            catbox_url,
             data={'reqtype': 'fileupload'},
             files={'fileToUpload': (filename, image_bytes, 'image/jpeg')},
             timeout=25
@@ -67,7 +76,7 @@ def upload_image_and_get_url(image_bytes, filename="thumbnail.jpg"):
     except Exception:
         pass
 
-    return "https://image.pollinations.ai/prompt/Indian%20stock%20market%20bull%20run%20green%20chart%20finance%20news%204k?width=1280&height=720&nologo=true"
+    return fallback_img
 
 # ==========================================
 # 3. NEWS CHECKER (BAD NEWS FILTER + BROKERAGE)
@@ -75,7 +84,7 @@ def upload_image_and_get_url(image_bytes, filename="thumbnail.jpg"):
 def check_stock_news_and_brokerage(comp_name):
     try:
         q = urllib.parse.quote(f"{comp_name} share news India")
-        rss_url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
+        rss_url = "https://" + f"news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
         res = requests.get(rss_url, timeout=10)
         if res.status_code != 200:
             return False, ""
@@ -202,25 +211,42 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     return final_html if "<li" in final_html else build_human_research_html(stock_data, is_no_movement)
 
 # ==========================================
-# 5. PLAYWRIGHT CHROMIUM + LIVE SCANNER
+# 5. PLAYWRIGHT + CURL_CFFI HYBRID LIVE SCANNER
 # ==========================================
-def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
+def fetch_screener_full_fundamentals(comp_name, comp_url_path=None, pw_page=None):
+    base_screener = "https://" + "www.screener.in"
     try:
         if comp_url_path:
-            comp_url = "[https://www.screener.in](https://www.screener.in)" + comp_url_path
+            comp_url = base_screener + comp_url_path
         else:
             clean_q = re.sub(r'\b(ltd|limited|ind|industries|corpn|corp)\b', '', comp_name, flags=re.I).strip()
-            search_url = f"[https://www.screener.in/api/company/search/?q=](https://www.screener.in/api/company/search/?q=){urllib.parse.quote(clean_q)}"
+            search_url = base_screener + f"/api/company/search/?q={urllib.parse.quote(clean_q)}"
             res = c_requests.get(search_url, impersonate="chrome120", timeout=12)
             if res.status_code != 200 or not res.json():
                 return None
-            comp_url = "[https://www.screener.in](https://www.screener.in)" + res.json()[0]['url']
+            comp_url = base_screener + res.json()[0]['url']
 
-        c_res = c_requests.get(comp_url, impersonate="chrome120", timeout=15)
-        if c_res.status_code != 200:
+        html_content = None
+        try:
+            c_res = c_requests.get(comp_url, impersonate="chrome120", timeout=15)
+            if c_res.status_code == 200 and "top-ratios" in c_res.text:
+                html_content = c_res.text
+        except Exception:
+            pass
+
+        # જો curl_cffi બ્લોક થાય તો Playwright રિયલ બ્રાઉઝરથી પેજ ખોલશે
+        if not html_content and pw_page is not None:
+            try:
+                pw_page.goto(fix_url(comp_url), wait_until="domcontentloaded", timeout=25000)
+                pw_page.wait_for_timeout(1500)
+                html_content = pw_page.content()
+            except Exception:
+                return None
+
+        if not html_content:
             return None
 
-        soup = BeautifulSoup(c_res.content, 'html.parser')
+        soup = BeautifulSoup(html_content, 'html.parser')
         ratios = {}
         for li in soup.select('#top-ratios li'):
             name_el = li.find('span', class_='name')
@@ -330,8 +356,15 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
 
 
 def scan_best_stocks():
-    """Playwright Chromium દ્વારા રિયલ યુઝરની જેમ ૧૦૦% લાઈવ સ્કેનિંગ."""
+    """Playwright Chromium + curl_cffi દ્વારા ૧૦૦% લાઈવ સ્કેનિંગ."""
     all_scanned, seen = [], set()
+
+    mc_url = "https://" + "[www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)"
+    screener_urls = [
+        "https://" + "www.screener.in/screens/1/the-bull-cartel/",
+        "https://" + "www.screener.in/screens/71064/best-quarterly-results/",
+        "https://" + "www.screener.in/screens/357649/quarterly-results/"
+    ]
 
     with sync_playwright() as p:
         print("🌐 રિયલ યુઝર Chromium (Playwright) બ્રાઉઝર શરૂ થઈ રહ્યું છે...")
@@ -341,10 +374,11 @@ def scan_best_stocks():
             viewport={"width": 1920, "height": 1080}
         )
         page = context.new_page()
+        detail_page = context.new_page()
 
         # 1. Moneycontrol લાઈવ સ્કેનિંગ
         try:
-            page.goto("[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)", wait_until="domcontentloaded", timeout=30000)
+            page.goto(fix_url(mc_url), wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(4000)
             page.mouse.wheel(0, 1200)
             page.wait_for_timeout(2000)
@@ -367,7 +401,7 @@ def scan_best_stocks():
                 seen.add(comp_name)
                 mc_found += 1
 
-                fund = fetch_screener_full_fundamentals(comp_name)
+                fund = fetch_screener_full_fundamentals(comp_name, pw_page=detail_page)
                 if not fund or fund['q_np_curr'] <= 0:
                     continue
                 if fund['de_ratio'] <= 0.60 and fund['roe'] >= 10.0 and 0 < fund['pe'] <= 90:
@@ -379,19 +413,14 @@ def scan_best_stocks():
                     break
             print(f"✅ Moneycontrol પરથી {mc_found} કંપનીઓ મળી, તેમાંથી {len(all_scanned)} ફિલ્ટર પાસ થઈ.")
         except Exception as e:
-            print(f"⚠️ Moneycontrol Info: {str(e)[:80]}")
+            print(f"⚠️ Moneycontrol Info: {str(e)[:120]}")
 
         # 2. Screener.in લાઈવ સ્ક્રીન્સ સ્કેનિંગ
         if len(all_scanned) < 15:
             print("🔍 Playwright દ્વારા Screener.in ના લાઈવ સ્ક્રીન્સ સ્કેન થઈ રહ્યા છે...")
-            screener_urls = [
-                "[https://www.screener.in/screens/1/the-bull-cartel/](https://www.screener.in/screens/1/the-bull-cartel/)",
-                "[https://www.screener.in/screens/71064/best-quarterly-results/](https://www.screener.in/screens/71064/best-quarterly-results/)",
-                "[https://www.screener.in/screens/357649/quarterly-results/](https://www.screener.in/screens/357649/quarterly-results/)"
-            ]
             for s_url in screener_urls:
                 try:
-                    page.goto(s_url, wait_until="domcontentloaded", timeout=30000)
+                    page.goto(fix_url(s_url), wait_until="domcontentloaded", timeout=30000)
                     page.wait_for_timeout(3000)
                     soup = BeautifulSoup(page.content(), 'html.parser')
                     links = soup.select('table.data-table tbody tr td a[href^="/company/"]')
@@ -404,7 +433,7 @@ def scan_best_stocks():
                             continue
                         seen.add(comp_name)
 
-                        fund = fetch_screener_full_fundamentals(comp_name, comp_url_path=comp_href)
+                        fund = fetch_screener_full_fundamentals(comp_name, comp_url_path=comp_href, pw_page=detail_page)
                         if not fund or fund['q_np_curr'] <= 0:
                             continue
                         if fund['de_ratio'] <= 0.60 and fund['roe'] >= 10.0 and 0 < fund['pe'] <= 90:
@@ -415,7 +444,7 @@ def scan_best_stocks():
                         if len(all_scanned) >= 25:
                             break
                 except Exception as e:
-                    print(f"⚠️ Screener Info: {str(e)[:80]}")
+                    print(f"⚠️ Screener Info: {str(e)[:120]}")
                 if len(all_scanned) >= 20:
                     break
 
@@ -456,7 +485,7 @@ def generate_quickchart_bar_url(stocks, title_text, metric_key, label_text, bar_
         }
     }
     encoded = urllib.parse.quote(json.dumps(chart_config))
-    return f"[https://quickchart.io/chart?width=750&height=380&backgroundColor=white&c=](https://quickchart.io/chart?width=750&height=380&backgroundColor=white&c=){encoded}"
+    return "https://" + f"quickchart.io/chart?width=750&height=380&backgroundColor=white&c={encoded}"
 
 # ==========================================
 # 7. HIGH-CTR PRO THUMBNAIL WITH YOUR PHOTO
@@ -479,7 +508,7 @@ def draw_3d_text(draw, pos, text, font, fill_color):
 
 def generate_thumbnail_url(top_q_names, top_y_names):
     bg_prompt = "Dramatic stock market bull run glowing neon green upward arrow gold fire sparks dark cinematic trading chart 4k youtube thumbnail"
-    bg_url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){urllib.parse.quote(bg_prompt)}?width=1280&height=720&nologo=true"
+    bg_url = "https://" + f"image.pollinations.ai/prompt/{urllib.parse.quote(bg_prompt)}?width=1280&height=720&nologo=true"
     try:
         bg_res = requests.get(bg_url, timeout=20)
         bg = Image.open(io.BytesIO(bg_res.content)).convert("RGBA").resize((1280, 720))
@@ -542,6 +571,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
     if "10" not in dynamic_title:
         dynamic_title = f"Top 10 Debt-Free Stocks: {dynamic_title}"
 
+    gt_script_url = "https://" + "[translate.google.com/translate_a/element.js?cb=googleTranslateElementInit](https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit)"
     lang_switcher_html = f"""
     <style>
         .goog-te-banner-frame, .skiptranslate {{ display: none !important; }}
@@ -584,7 +614,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
             }}
         }}
     </script>
-    <script type="text/javascript" src="[https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit](https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit)"></script>
+    <script type="text/javascript" src="{gt_script_url}"></script>
     """
 
     def render_cards(stocks_list, analyses_list, start_num=1):
@@ -632,8 +662,9 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         *[f"{name} share price target fundamental analysis" for name in all_names]
     ]
 
+    schema_ctx = "https://" + "schema.org"
     news_schema = {
-        "@context": "[https://schema.org](https://schema.org)",
+        "@context": schema_ctx,
         "@type": "NewsArticle",
         "headline": dynamic_title,
         "image": [thumb_url],
@@ -645,7 +676,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
     }
 
     faq_schema = {
-        "@context": "[https://schema.org](https://schema.org)",
+        "@context": schema_ctx,
         "@type": "FAQPage",
         "mainEntity": [
             {
@@ -726,7 +757,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
 # 9. BLOGGER AUTO-PUBLISHER
 # ==========================================
 def publish_to_blogger(title, html_content):
-    token_url = "[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)"
+    token_url = "https://" + "[oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)"
     payload = {
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
@@ -739,7 +770,7 @@ def publish_to_blogger(title, html_content):
         return
 
     access_token = res.json().get("access_token")
-    api_url = f"[https://www.googleapis.com/blogger/v3/blogs/](https://www.googleapis.com/blogger/v3/blogs/){BLOG_ID}/posts/"
+    api_url = "https://" + f"[www.googleapis.com/blogger/v3/blogs/](https://www.googleapis.com/blogger/v3/blogs/){BLOG_ID}/posts/"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     
     safe_labels = ["Top 10 Stocks", "Debt Free Stocks", "Quarterly Results", "Multibagger", "MarketMunafa"]
@@ -758,7 +789,7 @@ def publish_to_blogger(title, html_content):
 # MAIN EXECUTION
 # ==========================================
 if __name__ == "__main__":
-    print("🔍 1. Playwright Chromium દ્વારા ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ શરૂ...")
+    print("🔍 1. Playwright Chromium + curl_cffi દ્વારા ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ શરૂ...")
     top_5_q, top_5_y, top_5_nm = scan_best_stocks()
     
     if not top_5_q and not top_5_y:
