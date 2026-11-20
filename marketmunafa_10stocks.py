@@ -11,8 +11,7 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as c_requests
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
+from playwright.sync_api import sync_playwright
 
 # ==========================================
 # 1. API KEYS & CREDENTIALS (GitHub Secrets)
@@ -203,23 +202,8 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     return final_html if "<li" in final_html else build_human_research_html(stock_data, is_no_movement)
 
 # ==========================================
-# 5. CHROME 157 COMPATIBLE + LIVE SCANNER
+# 5. PLAYWRIGHT CHROMIUM + LIVE SCANNER
 # ==========================================
-def create_real_user_chrome():
-    """લેટેસ્ટ Chrome 157 અને Selenium 4.53 માટે 100% એરર-ફ્રી સેટઅપ."""
-    options = Options()
-    options.add_argument("--headless=new")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--disable-gpu")
-    options.add_argument("--window-size=1920,1080")
-    options.add_argument("--disable-blink-features=AutomationControlled")
-    options.add_argument("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-
-    driver = webdriver.Chrome(options=options)
-    driver.set_page_load_timeout(25)
-    return driver
-
 def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
     try:
         if comp_url_path:
@@ -346,23 +330,26 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
 
 
 def scan_best_stocks():
+    """Playwright Chromium દ્વારા રિયલ યુઝરની જેમ ૧૦૦% લાઈવ સ્કેનિંગ."""
     all_scanned, seen = [], set()
-    driver = None
 
-    try:
-        print("🌐 રિયલ યુઝર Chrome બ્રાઉઝર શરૂ થઈ રહ્યું છે...")
-        driver = create_real_user_chrome()
+    with sync_playwright() as p:
+        print("🌐 રિયલ યુઝર Chromium (Playwright) બ્રાઉઝર શરૂ થઈ રહ્યું છે...")
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            viewport={"width": 1920, "height": 1080}
+        )
+        page = context.new_page()
 
-        # 1. પહેલા Moneycontrol પર રિયલ યુઝરની જેમ વિઝિટ
+        # 1. Moneycontrol લાઈવ સ્કેનિંગ
         try:
-            driver.get("[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)")
-            time.sleep(5)
-            driver.execute_script("window.scrollTo(0, 800);")
-            time.sleep(2)
-            driver.execute_script("window.scrollTo(0, 1800);")
-            time.sleep(2)
+            page.goto("[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)", wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(4000)
+            page.mouse.wheel(0, 1200)
+            page.wait_for_timeout(2000)
 
-            soup = BeautifulSoup(driver.page_source, 'html.parser')
+            soup = BeautifulSoup(page.content(), 'html.parser')
             mc_found = 0
             for table in soup.find_all('table'):
                 if 'Revenue' not in table.get_text() or 'Net Profit' not in table.get_text():
@@ -390,13 +377,13 @@ def scan_best_stocks():
                     all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
                 if len(all_scanned) >= 20:
                     break
-            print(f"✅ Moneycontrol (Chrome) પરથી {mc_found} કંપનીઓ મળી, તેમાંથી {len(all_scanned)} ફિલ્ટર પાસ થઈ.")
+            print(f"✅ Moneycontrol પરથી {mc_found} કંપનીઓ મળી, તેમાંથી {len(all_scanned)} ફિલ્ટર પાસ થઈ.")
         except Exception as e:
-            print(f"⚠️ Moneycontrol Chrome Info: {str(e)[:80]}")
+            print(f"⚠️ Moneycontrol Info: {str(e)[:80]}")
 
-        # 2. Screener.in ના લાઈવ સ્ક્રીન્સ પર રિયલ યુઝરની જેમ વિઝિટ
+        # 2. Screener.in લાઈવ સ્ક્રીન્સ સ્કેનિંગ
         if len(all_scanned) < 15:
-            print("🔍 Chrome દ્વારા Screener.in ના લાઈવ સ્ક્રીન્સ સ્કેન થઈ રહ્યા છે...")
+            print("🔍 Playwright દ્વારા Screener.in ના લાઈવ સ્ક્રીન્સ સ્કેન થઈ રહ્યા છે...")
             screener_urls = [
                 "[https://www.screener.in/screens/1/the-bull-cartel/](https://www.screener.in/screens/1/the-bull-cartel/)",
                 "[https://www.screener.in/screens/71064/best-quarterly-results/](https://www.screener.in/screens/71064/best-quarterly-results/)",
@@ -404,12 +391,9 @@ def scan_best_stocks():
             ]
             for s_url in screener_urls:
                 try:
-                    driver.get(s_url)
-                    time.sleep(4)
-                    driver.execute_script("window.scrollTo(0, 700);")
-                    time.sleep(2)
-
-                    soup = BeautifulSoup(driver.page_source, 'html.parser')
+                    page.goto(s_url, wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(3000)
+                    soup = BeautifulSoup(page.content(), 'html.parser')
                     links = soup.select('table.data-table tbody tr td a[href^="/company/"]')
                     print(f"📊 Screener સ્ક્રીન પર {len(links)} કંપનીઓ મળી.")
 
@@ -431,12 +415,11 @@ def scan_best_stocks():
                         if len(all_scanned) >= 25:
                             break
                 except Exception as e:
-                    print(f"⚠️ Screener Chrome Info: {str(e)[:80]}")
+                    print(f"⚠️ Screener Info: {str(e)[:80]}")
                 if len(all_scanned) >= 20:
                     break
-    finally:
-        if driver:
-            driver.quit()
+
+        browser.close()
 
     q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10] or all_scanned
     top_5_q = sorted(q_candidates, key=lambda x: (x['q_np_growth'] * 0.6 + x['roe'] - x['de_ratio'] * 20), reverse=True)[:5]
@@ -775,7 +758,7 @@ def publish_to_blogger(title, html_content):
 # MAIN EXECUTION
 # ==========================================
 if __name__ == "__main__":
-    print("🔍 1. રિયલ યુઝર Chrome દ્વારા ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ શરૂ...")
+    print("🔍 1. Playwright Chromium દ્વારા ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ શરૂ...")
     top_5_q, top_5_y, top_5_nm = scan_best_stocks()
     
     if not top_5_q and not top_5_y:
