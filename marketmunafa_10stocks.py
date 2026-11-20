@@ -118,7 +118,7 @@ def call_gemini_35_flash_lite(prompt):
     return None
 
 def nt(text):
-    """અંગ્રેજી શબ્દો, ઇન્ડિકેટર્સ અને આંકડાઓને ટ્રાન્સલેટ થતા અટકાવવા માટે."""
+    """શેરના નામ, ઇન્ડિકેટર્સ અને આંકડા હંમેશા અંગ્રેજીમાં જ રહે તે માટે."""
     return f'<span class="notranslate">{text}</span>'
 
 def build_human_research_html(s, is_no_movement=False):
@@ -170,7 +170,7 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
         extra_inst = f"વધારાના ૨ <li> ઉમેરો: (1) વર્ષ દરમિયાન ભાવ કેમ વધ્યો નથી? (52W High ₹{stock_data['high_52w']} થી {stock_data['pct_below_high']}% નીચે), (2) ભવિષ્યમાં મુવમેન્ટ આવશે કે કેમ?"
 
     prompt_step1 = f"""
-    તું ભારતીય શેર બજારનો અનુભવી રિસર્ચ એનાલિસ્ટ છે. નીચેના ડેટા પરથી એકદમ કુદરતી, જાતે રિસર્ચ કરીને લખ્યું હોય તેવું (100% Human-like, નોન-AI) ગુજરાતી વિશ્લેષણ HTML <li> લિસ્ટમાં લખો.
+    તું ભારતીય શેર બજારનો અનુભવી રિસર્ચ એનાલિસ્ટ છે. નીચેના ડેટા પરથી એકદમ કુદરતી, જાતે રિસર્ચ કરીને લખ્યું હોય તેવું (100% Human-like, બિલકુલ AI જેવું નહીં) ગુજરાતી વિશ્લેષણ HTML <li> લિસ્ટમાં લખો.
     
     કડક નિયમો:
     1. તમામ શેરના નામ, ઇન્ડિકેટરના નામ (Mkt Cap, P/E Ratio, Industry P/E, ROE, EPS, P/B Ratio, Book Value, Debt to Equity, Div Yield, Face Value, Revenue, EBITDA, Net Profit) અને તમામ આંકડા હંમેશા અંગ્રેજીમાં જ રાખવા અને <span class="notranslate">...</span> ટેગમાં મૂકવા.
@@ -186,14 +186,14 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     if not draft or "<li" not in draft:
         return build_human_research_html(stock_data, is_no_movement)
 
-    time.sleep(2)
+    time.sleep(2.5)  # બે વાર ચોકસાઈપૂર્વક ચેક કરવા માટે
     prompt_step2 = f"""
     Raw Data: {raw_json}
     Draft HTML: {draft}
-    આ ડ્રાફ્ટને Raw Data સાથે બે વાર ચેક કરો:
-    1) બધા આંકડા 100% સાચા છે?
-    2) બધા ઇન્ડિકેટર્સ અને આંકડા અંગ્રેજીમાં <span class="notranslate"> માં છે?
-    3) ભાષા એકદમ કુદરતી (જાતે લખી હોય તેવી) છે અને નિશાની (✅/⚠️/❌) પાછળ છે?
+    આ ડ્રાફ્ટને Raw Data સાથે બે વાર બારીકાઈથી ચેક કરો:
+    1) બધા આંકડા 100% સાચા છે? કોઈ ખોટી માહિતી તો નથી ને?
+    2) બધા ઇન્ડિકેટર્સ, શેરના નામ અને આંકડા અંગ્રેજીમાં <span class="notranslate"> માં છે?
+    3) ભાષા એકદમ કુદરતી (જાતે લખી હોય તેવી) છે અને નિશાની (✅/⚠️/❌) લાઇનની પાછળ છે?
     કોઈ ભૂલ હોય તો સુધારીને માત્ર ફાઇનલ <li>...</li> HTML આપો.
     """
     verified = call_gemini_35_flash_lite(prompt_step2)
@@ -201,21 +201,24 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     return final_html if "<li" in final_html else build_human_research_html(stock_data, is_no_movement)
 
 # ==========================================
-# 5. MONEYCONTROL (/earnings/) & SCREENER SCANNER
+# 5. 100% LIVE SCANNER (MONEYCONTROL + SCREENER)
 # ==========================================
-def fetch_screener_full_fundamentals(comp_name):
-    clean_q = re.sub(r'\b(ltd|limited|ind|industries|corpn|corp)\b', '', comp_name, flags=re.I).strip()
+def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
     try:
-        search_url = f"[https://www.screener.in/api/company/search/?q=](https://www.screener.in/api/company/search/?q=){urllib.parse.quote(clean_q)}"
-        res = c_requests.get(search_url, impersonate="chrome120", timeout=12)
-        if res.status_code != 200 or not res.json():
-            return None
-        
-        comp_url = "[https://www.screener.in](https://www.screener.in)" + res.json()[0]['url']
+        if comp_url_path:
+            comp_url = "[https://www.screener.in](https://www.screener.in)" + comp_url_path
+        else:
+            clean_q = re.sub(r'\b(ltd|limited|ind|industries|corpn|corp)\b', '', comp_name, flags=re.I).strip()
+            search_url = f"[https://www.screener.in/api/company/search/?q=](https://www.screener.in/api/company/search/?q=){urllib.parse.quote(clean_q)}"
+            res = c_requests.get(search_url, impersonate="chrome120", timeout=12)
+            if res.status_code != 200 or not res.json():
+                return None
+            comp_url = "[https://www.screener.in](https://www.screener.in)" + res.json()[0]['url']
+
         c_res = c_requests.get(comp_url, impersonate="chrome120", timeout=15)
         if c_res.status_code != 200:
             return None
-            
+
         soup = BeautifulSoup(c_res.content, 'html.parser')
         ratios = {}
         for li in soup.select('#top-ratios li'):
@@ -268,18 +271,34 @@ def fetch_screener_full_fundamentals(comp_name):
         pb = round(current_price / book_val, 2) if book_val > 0 else 0.0
         eps = round(current_price / pe, 2) if pe > 0 else 0.0
 
+        # લાઈવ ત્રિમાસિક Revenue, EBITDA અને Net Profit (YoY સરખામણી)
+        q_rev_curr, q_rev_prev = 0.0, 0.0
         q_ebitda_curr, q_ebitda_prev = 0.0, 0.0
+        q_np_curr, q_np_prev = 0.0, 0.0
+
         q_sec = soup.find('section', id='quarters')
         if q_sec:
             for tr in q_sec.find_all('tr'):
                 cols = [c.get_text(strip=True).replace(',', '') for c in tr.find_all(['td', 'th'])]
-                if len(cols) >= 3 and ('operating profit' in cols[0].lower() or 'ebitda' in cols[0].lower()):
+                if len(cols) >= 6:
+                    title_low = cols[0].lower()
                     try:
-                        q_ebitda_curr = float(cols[-1])
-                        q_ebitda_prev = float(cols[-2])
-                    except: pass
-        q_ebitda_growth = round(((q_ebitda_curr - q_ebitda_prev) / abs(q_ebitda_prev)) * 100, 1) if q_ebitda_prev != 0 else 0.0
+                        curr_v = float(cols[-1])
+                        yoy_v = float(cols[-5]) if len(cols) >= 6 else float(cols[-2])
+                        if 'sales' in title_low or 'revenue' in title_low:
+                            q_rev_curr, q_rev_prev = curr_v, yoy_v
+                        elif 'operating profit' in title_low or 'ebitda' in title_low:
+                            q_ebitda_curr, q_ebitda_prev = curr_v, yoy_v
+                        elif 'net profit' in title_low:
+                            q_np_curr, q_np_prev = curr_v, yoy_v
+                    except:
+                        pass
 
+        q_rev_growth = round(((q_rev_curr - q_rev_prev) / abs(q_rev_prev)) * 100, 1) if q_rev_prev > 0 else 0.0
+        q_ebitda_growth = round(((q_ebitda_curr - q_ebitda_prev) / abs(q_ebitda_prev)) * 100, 1) if q_ebitda_prev > 0 else 0.0
+        q_np_growth = round(((q_np_curr - q_np_prev) / abs(q_np_prev)) * 100, 1) if q_np_prev > 0 else 0.0
+
+        # વાર્ષિક (Annual) Revenue & Net Profit
         y_sales_curr, y_sales_prev, y_np_curr, y_np_prev = 0.0, 0.0, 0.0, 0.0
         pnl_sec = soup.find('section', id='profit-loss')
         if pnl_sec:
@@ -302,72 +321,108 @@ def fetch_screener_full_fundamentals(comp_name):
             "pb": pb, "book_value": book_val, "roe": roe, "eps": eps,
             "div_yield": div_yield, "de_ratio": de_ratio, "face_value": face_val,
             "high_52w": high_52w, "low_52w": low_52w, "pct_below_high": pct_below_high,
+            "q_rev_curr": q_rev_curr, "q_rev_growth": q_rev_growth,
             "q_ebitda_curr": q_ebitda_curr, "q_ebitda_growth": q_ebitda_growth,
+            "q_np_curr": q_np_curr, "q_np_growth": q_np_growth,
             "y_sales_growth": y_sales_growth, "y_np_growth": y_np_growth
         }
     except:
         return None
 
-def scan_best_stocks():
-    urls = [
-        "[https://www.moneycontrol.com/markets/earnings/](https://www.moneycontrol.com/markets/earnings/)",
-        "[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)"
-    ]
-    all_scanned, seen = [], set()
 
-    for url in urls:
-        try:
-            res = c_requests.get(url, impersonate="chrome120", timeout=15)
-            soup = BeautifulSoup(res.text, 'html.parser')
-            for table in soup.find_all('table'):
-                t_text = table.get_text()
-                if 'Revenue' not in t_text or 'Net Profit' not in t_text:
+def scan_best_stocks():
+    """૧૦૦% લાઈવ સ્કેનર (Moneycontrol + Screener Live Screens, કોઈ ફિક્સ લિસ્ટ નહીં)."""
+    all_scanned, seen = [], set()
+    impersonates = ["chrome120", "edge101", "safari15_3"]
+
+    # સ્ત્રોત ૧: Moneycontrol Live Earnings
+    mc_urls = [
+        "[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)",
+        "[https://www.moneycontrol.com/markets/earnings/](https://www.moneycontrol.com/markets/earnings/)"
+    ]
+    for url in mc_urls:
+        soup = None
+        for browser in impersonates:
+            try:
+                res = c_requests.get(url, impersonate=browser, timeout=12)
+                if res.status_code == 200 and "Revenue" in res.text:
+                    soup = BeautifulSoup(res.text, 'html.parser')
+                    break
+            except Exception:
+                continue
+        if not soup:
+            continue
+
+        for table in soup.find_all('table'):
+            if 'Revenue' not in table.get_text() or 'Net Profit' not in table.get_text():
+                continue
+            card = table.parent
+            comp_name = ""
+            for tag in card.find_all(['a', 'h2', 'h3', 'strong']):
+                if not tag.find_parent('table'):
+                    txt = tag.get_text(strip=True)
+                    if 2 < len(txt) < 40 and 'Rs.Cr' not in txt:
+                        comp_name = txt
+                        break
+            if not comp_name or comp_name in seen:
+                continue
+            seen.add(comp_name)
+
+            fund = fetch_screener_full_fundamentals(comp_name)
+            if not fund or fund['q_np_curr'] <= 0:
+                continue
+            if fund['de_ratio'] <= 0.55 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 85:
+                has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
+                if has_bad_news:
                     continue
-                card = table.parent
-                comp_name = ""
-                for tag in card.find_all(['a', 'h2', 'h3', 'strong']):
-                    if not tag.find_parent('table'):
-                        txt = tag.get_text(strip=True)
-                        if 2 < len(txt) < 40 and 'Rs.Cr' not in txt:
-                            comp_name = txt
-                            break
-                if not comp_name or comp_name in seen:
+                all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
+            if len(all_scanned) >= 25:
+                break
+
+    # સ્ત્રોત ૨: Screener.in Live Dynamic Screens
+    if len(all_scanned) < 15:
+        print("🔍 Screener ના લાઈવ સ્ક્રીન્સ પરથી બેસ્ટ રિઝલ્ટ અને લો-ડેટ શેર્સ સ્કેન થઈ રહ્યા છે...")
+        screener_live_urls = [
+            "[https://www.screener.in/screens/1/the-bull-cartel/](https://www.screener.in/screens/1/the-bull-cartel/)",
+            "[https://www.screener.in/screens/71064/best-quarterly-results/](https://www.screener.in/screens/71064/best-quarterly-results/)",
+            "[https://www.screener.in/screens/357649/quarterly-results/](https://www.screener.in/screens/357649/quarterly-results/)"
+        ]
+        for s_url in screener_live_urls:
+            try:
+                res = c_requests.get(s_url, impersonate="chrome120", timeout=15)
+                if res.status_code != 200:
                     continue
-                seen.add(comp_name)
-                
-                q_rev_curr, q_rev_g, q_np_curr, q_np_g = 0.0, 0.0, 0.0, 0.0
-                for row in table.find_all('tr')[1:]:
-                    cols = [c.get_text(strip=True).replace(',', '').replace('%', '') for c in row.find_all(['td', 'th'])]
-                    if len(cols) >= 4:
-                        try:
-                            if 'Revenue' in cols[0]: q_rev_curr, q_rev_g = float(cols[1]), float(cols[3])
-                            elif 'Net Profit' in cols[0]: q_np_curr, q_np_g = float(cols[1]), float(cols[3])
-                        except: pass
-                            
-                if q_np_curr > 0:
-                    fund = fetch_screener_full_fundamentals(comp_name)
-                    if not fund: continue
-                    if fund['de_ratio'] <= 0.50 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 75 and fund['eps'] > 0:
+                soup = BeautifulSoup(res.text, 'html.parser')
+                for a_tag in soup.select('table.data-table tbody tr td a[href^="/company/"]'):
+                    comp_name = a_tag.get_text(strip=True)
+                    comp_href = a_tag.get('href')
+                    if not comp_name or comp_name in seen:
+                        continue
+                    seen.add(comp_name)
+
+                    fund = fetch_screener_full_fundamentals(comp_name, comp_url_path=comp_href)
+                    if not fund or fund['q_np_curr'] <= 0:
+                        continue
+                    if fund['de_ratio'] <= 0.55 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 85:
                         has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
                         if has_bad_news:
                             continue
-                        all_scanned.append({
-                            "name": comp_name, "q_rev_curr": q_rev_curr, "q_rev_growth": q_rev_g,
-                            "q_np_curr": q_np_curr, "q_np_growth": q_np_g,
-                            "brokerage_note": brokerage_note, **fund
-                        })
-                    if len(all_scanned) >= 35: break
-        except Exception:
-            continue
+                        all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
+                    if len(all_scanned) >= 30:
+                        break
+            except Exception:
+                continue
+            if len(all_scanned) >= 25:
+                break
 
-    q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10]
+    q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10] or all_scanned
     top_5_q = sorted(q_candidates, key=lambda x: (x['q_np_growth'] * 0.6 + x['roe'] - x['de_ratio'] * 20), reverse=True)[:5]
     q_names = {s['name'] for s in top_5_q}
 
-    y_candidates = [s for s in all_scanned if s['name'] not in q_names and s['y_np_growth'] > 10]
-    top_5_y = sorted(y_candidates, key=lambda x: (x['y_np_growth'] * 0.6 + x['y_sales_growth'] * 0.2 + x['roe']), reverse=True)[:5]
+    y_candidates = [s for s in all_scanned if s['name'] not in q_names and s['y_np_growth'] > 5] or [s for s in all_scanned if s['name'] not in q_names]
+    top_5_y = sorted(y_candidates, key=lambda x: (x['y_np_growth'] * 0.6 + x['roe']), reverse=True)[:5]
 
-    no_move_candidates = [s for s in all_scanned if s['de_ratio'] <= 0.25 and (s['q_np_growth'] > 5 or s['y_np_growth'] > 5)]
+    no_move_candidates = [s for s in all_scanned if s['de_ratio'] <= 0.30 and (s['q_np_growth'] > 0 or s['y_np_growth'] > 0)]
     top_5_nm = sorted(no_move_candidates, key=lambda x: x['pct_below_high'], reverse=True)[:5]
 
     return top_5_q, top_5_y, top_5_nm
@@ -413,9 +468,7 @@ def get_bold_font(size):
 
 def draw_3d_text(draw, pos, text, font, fill_color):
     x, y = pos
-    # 3D Drop Shadow
     draw.text((x + 6, y + 6), text, font=font, fill=(0, 0, 0, 220))
-    # Crisp Black Outline + Bright Fill
     draw.text((x, y), text, font=font, fill=fill_color, stroke_width=10, stroke_fill=(0, 0, 0, 255))
 
 def generate_thumbnail_url(top_q_names, top_y_names):
@@ -427,7 +480,6 @@ def generate_thumbnail_url(top_q_names, top_y_names):
     except:
         bg = Image.new("RGBA", (1280, 720), (10, 18, 36, 255))
 
-    # Smooth left-side cinematic shadow
     overlay = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
     draw_ov = ImageDraw.Draw(overlay)
     for x in range(850):
@@ -435,7 +487,6 @@ def generate_thumbnail_url(top_q_names, top_y_names):
         draw_ov.line([(x, 0), (x, 720)], fill=(5, 10, 24, alpha))
     bg = Image.alpha_composite(bg, overlay)
 
-    # Your Photo (Right side, clean cutout)
     if os.path.exists(AUTHOR_PHOTO_PATH):
         author = Image.open(AUTHOR_PHOTO_PATH).convert("RGBA")
         datas = author.get_flattened_data() if hasattr(author, "get_flattened_data") else author.getdata()
@@ -451,7 +502,6 @@ def generate_thumbnail_url(top_q_names, top_y_names):
         bg.paste(author, (1280 - new_w - 5, 720 - new_h), author)
 
     draw = ImageDraw.Draw(bg)
-    # Golden Premium Frame
     draw.rectangle([6, 6, 1274, 714], outline=(255, 204, 0, 255), width=10)
 
     f_huge = get_bold_font(122)
@@ -463,7 +513,6 @@ def generate_thumbnail_url(top_q_names, top_y_names):
     draw_3d_text(draw, (50, 195), "DEBT-FREE", f_big, (255, 210, 0, 255))
     draw_3d_text(draw, (50, 305), "BEST SHARES!", f_big, (255, 255, 255, 255))
 
-    # Vibrant Badge
     draw.rounded_rectangle([50, 440, 585, 518], radius=14, fill=(255, 204, 0, 255), outline=(0, 0, 0, 255), width=6)
     draw.text((80, 456), "MARKETMUNAFA RESEARCH", font=f_badge, fill=(0, 0, 0, 255))
 
@@ -477,7 +526,7 @@ def generate_thumbnail_url(top_q_names, top_y_names):
     return upload_image_and_get_url(buf.read(), "thumbnail.jpg")
 
 # ==========================================
-# 8. GOOGLE TRANSLATOR + TOP SEO & E-E-A-T HTML
+# 8. GOOGLE TRANSLATOR + ULTIMATE SEO & E-E-A-T HTML
 # ==========================================
 def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_chart, y_chart, nm_chart, thumb_url, today_str):
     all_names = [s['name'] for s in (q_stocks + y_stocks)]
@@ -487,7 +536,6 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
     if "10" not in dynamic_title:
         dynamic_title = f"Top 10 Debt-Free Stocks: {dynamic_title}"
 
-    # Google Translator with 8 Indian Language Buttons (Clean UI)
     lang_switcher_html = f"""
     <style>
         .goog-te-banner-frame, .skiptranslate {{ display: none !important; }}
@@ -565,16 +613,12 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         </div>
         """
 
-    # Short-tail, Mid-tail, Long-tail & High-Volume Indian Stock Market Keywords
     seo_keywords = [
-        # Short-tail & High Volume
         "best stocks to buy today", "multibagger stocks 2026", "debt free stocks India",
         "share market news today", "NSE BSE top gainers", "stock market India",
-        # Mid-tail
         "top 10 debt free stocks in India", "best quarterly results stocks today",
         "high ROE low debt stocks India", "undervalued stocks to buy now",
         "best small cap and mid cap stocks 2026", "long term investment stocks India",
-        # Long-tail
         "which debt free stocks have best quarterly and annual profit growth",
         "fundamentally strong undervalued Indian stocks near 52 week low",
         "best stocks to buy for 1 to 3 years in Indian stock market",
@@ -582,7 +626,6 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         *[f"{name} share price target fundamental analysis" for name in all_names]
     ]
 
-    # Dual Schema: NewsArticle + FAQPage (For #1 Google Rank & Google News)
     news_schema = {
         "@context": "[https://schema.org](https://schema.org)",
         "@type": "NewsArticle",
@@ -625,7 +668,7 @@ def build_complete_post(q_stocks, q_ans, y_stocks, y_ans, nm_stocks, nm_ans, q_c
         </figure>
 
         <p style="font-size:16px; line-height:1.75; color:#334155;">
-            શેર બજારમાં જ્યારે પણ ઉતાર-ચઢાવ આવે ત્યારે એવી કંપનીઓ સૌથી વધુ સુરક્ષિત રહે છે જેમના પર દેવું નહિવત હોય અને જેમના નફામાં સતત વધારો થઈ રહ્યો હોય. અમે તાજેતરના તમામ કોર્પોરેટ પરિણામો, બેલેન્સ શીટ અને ન્યૂઝનો ઊંડાણપૂર્વક અભ્યાસ કરીને <strong>ટોપ 10 દેવામુક્ત (Debt-Free) અને મજબૂત પરિણામ ધરાવતા શેર્સ</strong> અલગ તારવ્યા છે. આ ઉપરાંત, બોનસમાં એવા ૫ શેર્સ પણ મૂક્યા છે જેમના પરિણામ સારા હોવા છતાં વર્ષ દરમિયાન ભાવ વધ્યો નથી.
+            શેર બજારમાં જ્યારે પણ ઉતાર-ચઢાવ આવે ત્યારે એવી કંપનીઓ સૌથી વધુ સુરક્ષિત રહે છે જેમના પર દેવું નહિવત હોય અને જેમના નફામાં સતત વધારો થઈ રહ્યો હોય. અમે તાજેતરના તમામ કોર્પોરેટ પરિણામો, બેલેન્સ શીટ અને ન્યૂઝનો ઊંડાણપૂર્વક અભ્યાસ કરીને <strong>ટોપ 10 દેવામુક્ત (<span class="notranslate">Debt-Free</span>) અને મજબૂત પરિણામ ધરાવતા શેર્સ</strong> અલગ તારવ્યા છે. આ ઉપરાંત, બોનસમાં એવા ૫ શેર્સ પણ મૂક્યા છે જેમના પરિણામ સારા હોવા છતાં વર્ષ દરમિયાન ભાવ વધ્યો નથી.
         </p>
 
         <h3 style="color:#0f172a; margin-top:25px;">⚡ ક્વિક વેબ સ્ટોરી (<span class="notranslate">Top 10 Stocks Highlights</span>)</h3>
@@ -709,13 +752,13 @@ def publish_to_blogger(title, html_content):
 # MAIN EXECUTION
 # ==========================================
 if __name__ == "__main__":
-    print("🔍 1. બેસ્ટ ફંડામેન્ટલ શેર્સ સ્કેન અને ખરાબ ન્યૂઝ ફિલ્ટર થઈ રહ્યા છે...")
+    print("🔍 1. ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ અને ખરાબ ન્યૂઝ ફિલ્ટર શરૂ...")
     top_5_q, top_5_y, top_5_nm = scan_best_stocks()
     
     if not top_5_q and not top_5_y:
         print("⚠️ હાલ ફિલ્ટર મુજબના શેર્સ મળ્યા નથી.")
     else:
-        print(f"✅ {len(top_5_q)} Quarterly, {len(top_5_y)} Annual, અને {len(top_5_nm)} Bonus શેર્સ મળ્યા. 2-Step વેરિફિકેશન શરૂ...")
+        print(f"✅ {len(top_5_q)} Quarterly, {len(top_5_y)} Annual, અને {len(top_5_nm)} Bonus શેર્સ મળ્યા. Gemini 2-Step વેરિફિકેશન શરૂ...")
         q_ans = [analyze_and_double_check_stock(s, "Quarterly Best Result", False) for s in top_5_q]
         y_ans = [analyze_and_double_check_stock(s, "Annual Best Result", False) for s in top_5_y]
         nm_ans = [analyze_and_double_check_stock(s, "Debt-Free No Upside Movement", True) for s in top_5_nm]
