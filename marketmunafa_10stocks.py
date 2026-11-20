@@ -203,10 +203,10 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     return final_html if "<li" in final_html else build_human_research_html(stock_data, is_no_movement)
 
 # ==========================================
-# 5. REAL-USER STEALTH CHROME + LIVE SCANNER
+# 5. CHROME 157 COMPATIBLE + LIVE SCANNER
 # ==========================================
 def create_real_user_chrome():
-    """વેબસાઈટને 100% રિયલ યુઝર જ લાગે તેવું Stealth Chrome બ્રાઉઝર."""
+    """લેટેસ્ટ Chrome 157 અને Selenium 4.53 માટે 100% એરર-ફ્રી સેટઅપ."""
     options = Options()
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
@@ -214,14 +214,10 @@ def create_real_user_chrome():
     options.add_argument("--disable-gpu")
     options.add_argument("--window-size=1920,1080")
     options.add_argument("--disable-blink-features=AutomationControlled")
-    options.add_experimental_option("excludeSwitches", ["enable-automation"])
-    options.add_experimental_option("useAutomationExtension", False)
-    options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+    options.add_argument("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 
     driver = webdriver.Chrome(options=options)
-    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
-        "source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-    })
+    driver.set_page_load_timeout(25)
     return driver
 
 def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
@@ -350,10 +346,6 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
 
 
 def scan_best_stocks():
-    """
-    પહેલા અસલી Chrome બ્રાઉઝર રિયલ યુઝરની જેમ વેબસાઈટ ખોલશે, સ્ક્રોલ કરશે,
-    અને પછી અસલી લાઈવ ડેટા સ્કેન કરશે.
-    """
     all_scanned, seen = [], set()
     driver = None
 
