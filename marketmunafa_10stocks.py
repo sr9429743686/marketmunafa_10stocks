@@ -11,6 +11,8 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as c_requests
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
 
 # ==========================================
 # 1. API KEYS & CREDENTIALS (GitHub Secrets)
@@ -186,7 +188,7 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     if not draft or "<li" not in draft:
         return build_human_research_html(stock_data, is_no_movement)
 
-    time.sleep(2.5)  # બે વાર ચોકસાઈપૂર્વક ચેક કરવા માટે
+    time.sleep(2.5)
     prompt_step2 = f"""
     Raw Data: {raw_json}
     Draft HTML: {draft}
@@ -201,8 +203,27 @@ def analyze_and_double_check_stock(stock_data, category_type="Quarterly", is_no_
     return final_html if "<li" in final_html else build_human_research_html(stock_data, is_no_movement)
 
 # ==========================================
-# 5. 100% LIVE SCANNER (MONEYCONTROL + SCREENER)
+# 5. REAL-USER STEALTH CHROME + LIVE SCANNER
 # ==========================================
+def create_real_user_chrome():
+    """વેબસાઈટને 100% રિયલ યુઝર જ લાગે તેવું Stealth Chrome બ્રાઉઝર."""
+    options = Options()
+    options.add_argument("--headless=new")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--disable-gpu")
+    options.add_argument("--window-size=1920,1080")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_experimental_option("excludeSwitches", ["enable-automation"])
+    options.add_experimental_option("useAutomationExtension", False)
+    options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+    driver = webdriver.Chrome(options=options)
+    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
+        "source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+    })
+    return driver
+
 def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
     try:
         if comp_url_path:
@@ -271,7 +292,6 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
         pb = round(current_price / book_val, 2) if book_val > 0 else 0.0
         eps = round(current_price / pe, 2) if pe > 0 else 0.0
 
-        # લાઈવ ત્રિમાસિક Revenue, EBITDA અને Net Profit (YoY સરખામણી)
         q_rev_curr, q_rev_prev = 0.0, 0.0
         q_ebitda_curr, q_ebitda_prev = 0.0, 0.0
         q_np_curr, q_np_prev = 0.0, 0.0
@@ -298,7 +318,6 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
         q_ebitda_growth = round(((q_ebitda_curr - q_ebitda_prev) / abs(q_ebitda_prev)) * 100, 1) if q_ebitda_prev > 0 else 0.0
         q_np_growth = round(((q_np_curr - q_np_prev) / abs(q_np_prev)) * 100, 1) if q_np_prev > 0 else 0.0
 
-        # વાર્ષિક (Annual) Revenue & Net Profit
         y_sales_curr, y_sales_prev, y_np_curr, y_np_prev = 0.0, 0.0, 0.0, 0.0
         pnl_sec = soup.find('section', id='profit-loss')
         if pnl_sec:
@@ -331,89 +350,101 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None):
 
 
 def scan_best_stocks():
-    """૧૦૦% લાઈવ સ્કેનર (Moneycontrol + Screener Live Screens, કોઈ ફિક્સ લિસ્ટ નહીં)."""
+    """
+    પહેલા અસલી Chrome બ્રાઉઝર રિયલ યુઝરની જેમ વેબસાઈટ ખોલશે, સ્ક્રોલ કરશે,
+    અને પછી અસલી લાઈવ ડેટા સ્કેન કરશે.
+    """
     all_scanned, seen = [], set()
-    impersonates = ["chrome120", "edge101", "safari15_3"]
+    driver = None
 
-    # સ્ત્રોત ૧: Moneycontrol Live Earnings
-    mc_urls = [
-        "[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)",
-        "[https://www.moneycontrol.com/markets/earnings/](https://www.moneycontrol.com/markets/earnings/)"
-    ]
-    for url in mc_urls:
-        soup = None
-        for browser in impersonates:
-            try:
-                res = c_requests.get(url, impersonate=browser, timeout=12)
-                if res.status_code == 200 and "Revenue" in res.text:
-                    soup = BeautifulSoup(res.text, 'html.parser')
+    try:
+        print("🌐 રિયલ યુઝર Chrome બ્રાઉઝર શરૂ થઈ રહ્યું છે...")
+        driver = create_real_user_chrome()
+
+        # 1. પહેલા Moneycontrol પર રિયલ યુઝરની જેમ વિઝિટ
+        try:
+            driver.get("[https://www.moneycontrol.com/markets/earnings/latest-results/](https://www.moneycontrol.com/markets/earnings/latest-results/)")
+            time.sleep(5)
+            driver.execute_script("window.scrollTo(0, 800);")
+            time.sleep(2)
+            driver.execute_script("window.scrollTo(0, 1800);")
+            time.sleep(2)
+
+            soup = BeautifulSoup(driver.page_source, 'html.parser')
+            mc_found = 0
+            for table in soup.find_all('table'):
+                if 'Revenue' not in table.get_text() or 'Net Profit' not in table.get_text():
+                    continue
+                card = table.parent
+                comp_name = ""
+                for tag in card.find_all(['a', 'h2', 'h3', 'strong']):
+                    if not tag.find_parent('table'):
+                        txt = tag.get_text(strip=True)
+                        if 2 < len(txt) < 40 and 'Rs.Cr' not in txt:
+                            comp_name = txt
+                            break
+                if not comp_name or comp_name in seen:
+                    continue
+                seen.add(comp_name)
+                mc_found += 1
+
+                fund = fetch_screener_full_fundamentals(comp_name)
+                if not fund or fund['q_np_curr'] <= 0:
+                    continue
+                if fund['de_ratio'] <= 0.60 and fund['roe'] >= 10.0 and 0 < fund['pe'] <= 90:
+                    has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
+                    if has_bad_news:
+                        continue
+                    all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
+                if len(all_scanned) >= 20:
                     break
-            except Exception:
-                continue
-        if not soup:
-            continue
+            print(f"✅ Moneycontrol (Chrome) પરથી {mc_found} કંપનીઓ મળી, તેમાંથી {len(all_scanned)} ફિલ્ટર પાસ થઈ.")
+        except Exception as e:
+            print(f"⚠️ Moneycontrol Chrome Info: {str(e)[:80]}")
 
-        for table in soup.find_all('table'):
-            if 'Revenue' not in table.get_text() or 'Net Profit' not in table.get_text():
-                continue
-            card = table.parent
-            comp_name = ""
-            for tag in card.find_all(['a', 'h2', 'h3', 'strong']):
-                if not tag.find_parent('table'):
-                    txt = tag.get_text(strip=True)
-                    if 2 < len(txt) < 40 and 'Rs.Cr' not in txt:
-                        comp_name = txt
-                        break
-            if not comp_name or comp_name in seen:
-                continue
-            seen.add(comp_name)
+        # 2. Screener.in ના લાઈવ સ્ક્રીન્સ પર રિયલ યુઝરની જેમ વિઝિટ
+        if len(all_scanned) < 15:
+            print("🔍 Chrome દ્વારા Screener.in ના લાઈવ સ્ક્રીન્સ સ્કેન થઈ રહ્યા છે...")
+            screener_urls = [
+                "[https://www.screener.in/screens/1/the-bull-cartel/](https://www.screener.in/screens/1/the-bull-cartel/)",
+                "[https://www.screener.in/screens/71064/best-quarterly-results/](https://www.screener.in/screens/71064/best-quarterly-results/)",
+                "[https://www.screener.in/screens/357649/quarterly-results/](https://www.screener.in/screens/357649/quarterly-results/)"
+            ]
+            for s_url in screener_urls:
+                try:
+                    driver.get(s_url)
+                    time.sleep(4)
+                    driver.execute_script("window.scrollTo(0, 700);")
+                    time.sleep(2)
 
-            fund = fetch_screener_full_fundamentals(comp_name)
-            if not fund or fund['q_np_curr'] <= 0:
-                continue
-            if fund['de_ratio'] <= 0.55 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 85:
-                has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
-                if has_bad_news:
-                    continue
-                all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
-            if len(all_scanned) >= 25:
-                break
+                    soup = BeautifulSoup(driver.page_source, 'html.parser')
+                    links = soup.select('table.data-table tbody tr td a[href^="/company/"]')
+                    print(f"📊 Screener સ્ક્રીન પર {len(links)} કંપનીઓ મળી.")
 
-    # સ્ત્રોત ૨: Screener.in Live Dynamic Screens
-    if len(all_scanned) < 15:
-        print("🔍 Screener ના લાઈવ સ્ક્રીન્સ પરથી બેસ્ટ રિઝલ્ટ અને લો-ડેટ શેર્સ સ્કેન થઈ રહ્યા છે...")
-        screener_live_urls = [
-            "[https://www.screener.in/screens/1/the-bull-cartel/](https://www.screener.in/screens/1/the-bull-cartel/)",
-            "[https://www.screener.in/screens/71064/best-quarterly-results/](https://www.screener.in/screens/71064/best-quarterly-results/)",
-            "[https://www.screener.in/screens/357649/quarterly-results/](https://www.screener.in/screens/357649/quarterly-results/)"
-        ]
-        for s_url in screener_live_urls:
-            try:
-                res = c_requests.get(s_url, impersonate="chrome120", timeout=15)
-                if res.status_code != 200:
-                    continue
-                soup = BeautifulSoup(res.text, 'html.parser')
-                for a_tag in soup.select('table.data-table tbody tr td a[href^="/company/"]'):
-                    comp_name = a_tag.get_text(strip=True)
-                    comp_href = a_tag.get('href')
-                    if not comp_name or comp_name in seen:
-                        continue
-                    seen.add(comp_name)
-
-                    fund = fetch_screener_full_fundamentals(comp_name, comp_url_path=comp_href)
-                    if not fund or fund['q_np_curr'] <= 0:
-                        continue
-                    if fund['de_ratio'] <= 0.55 and fund['roe'] >= 12.0 and 0 < fund['pe'] <= 85:
-                        has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
-                        if has_bad_news:
+                    for a_tag in links:
+                        comp_name = a_tag.get_text(strip=True)
+                        comp_href = a_tag.get('href')
+                        if not comp_name or comp_name in seen:
                             continue
-                        all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
-                    if len(all_scanned) >= 30:
-                        break
-            except Exception:
-                continue
-            if len(all_scanned) >= 25:
-                break
+                        seen.add(comp_name)
+
+                        fund = fetch_screener_full_fundamentals(comp_name, comp_url_path=comp_href)
+                        if not fund or fund['q_np_curr'] <= 0:
+                            continue
+                        if fund['de_ratio'] <= 0.60 and fund['roe'] >= 10.0 and 0 < fund['pe'] <= 90:
+                            has_bad_news, brokerage_note = check_stock_news_and_brokerage(comp_name)
+                            if has_bad_news:
+                                continue
+                            all_scanned.append({"name": comp_name, "brokerage_note": brokerage_note, **fund})
+                        if len(all_scanned) >= 25:
+                            break
+                except Exception as e:
+                    print(f"⚠️ Screener Chrome Info: {str(e)[:80]}")
+                if len(all_scanned) >= 20:
+                    break
+    finally:
+        if driver:
+            driver.quit()
 
     q_candidates = [s for s in all_scanned if s['q_np_growth'] > 10] or all_scanned
     top_5_q = sorted(q_candidates, key=lambda x: (x['q_np_growth'] * 0.6 + x['roe'] - x['de_ratio'] * 20), reverse=True)[:5]
@@ -752,7 +783,7 @@ def publish_to_blogger(title, html_content):
 # MAIN EXECUTION
 # ==========================================
 if __name__ == "__main__":
-    print("🔍 1. ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ અને ખરાબ ન્યૂઝ ફિલ્ટર શરૂ...")
+    print("🔍 1. રિયલ યુઝર Chrome દ્વારા ૧૦૦% લાઈવ માર્કેટ સ્કેનિંગ શરૂ...")
     top_5_q, top_5_y, top_5_nm = scan_best_stocks()
     
     if not top_5_q and not top_5_y:
