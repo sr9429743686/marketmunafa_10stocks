@@ -54,7 +54,21 @@ jobs:
           GITHUB_BRANCH: "main"
           DEBTFREE_DB_PATH: "debtfree_seen.sqlite3"
           MAX_POSTS_PER_RUN: "10"
-        run: python Marketmunafa_10stocks.py
+        run: |
+          if [ -f "marketmunafa_10stocks.py" ]; then
+            python marketmunafa_10stocks.py
+          elif [ -f "Marketmunafa_10stocks.py" ]; then
+            python Marketmunafa_10stocks.py
+          else
+            ls -la
+            PY_FILE=$(find . -maxdepth 1 -iname "*.py" | head -n 1)
+            if [ -z "$PY_FILE" ]; then
+              echo "No .py file found in repository root!"
+              exit 1
+            fi
+            echo "Running detected file: $PY_FILE"
+            python "$PY_FILE"
+          fi
 
       - name: Save Seen DB & Thumbnails
         if: always()
