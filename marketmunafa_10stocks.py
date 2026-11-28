@@ -1,6 +1,5 @@
 import os
 import re
-import io
 import html
 import json
 import time
@@ -61,11 +60,10 @@ AUTHOR_PHOTO_CANDIDATES = [
     "author.jpg",
 ]
 
-# કડક 200/200 ક્વોલિટી ગેટ અને મલ્ટી-પોસ્ટ સેટિંગ્સ
-MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN", "10"))
+# કડક 200/200 ક્વોલિટી ગેટ સેટિંગ્સ (1 સંપૂર્ણ મેગા-આર્ટિકલ)
 REQUIRED_TOTAL_SCORE = 200   # 100 (Python Hard Gate) + 100 (Chief Editor Audit) = 200/200 ફરજિયાત
 MAX_AUDIT_FIX_ROUNDS = 3
-MIN_ENGLISH_WORDS = 480
+MIN_ENGLISH_WORDS = 650
 DB_PATH = os.environ.get("DEBTFREE_DB_PATH", "debtfree_seen.sqlite3")
 
 APPROVED_LABELS = [
@@ -86,7 +84,7 @@ BAD_NEWS_KEYWORDS = [
     "pledge", "crash", "downgrade", "fir ", "investigation", "delist", "raid",
 ]
 
-# AI ક્લિશે અને AdSense/SEBI પોલિસી વિરુદ્ધના શબ્દો (Python ગેટ બ્લોક કરશે)
+# AI ક્લિશે અને AdSense/SEBI પોલિસી વિરુદ્ધના શબ્દો
 BANNED_AI_AND_POLICY_PHRASES = [
     "delve into", "tapestry", "in conclusion", "game-changer", "testament to",
     "ever-evolving", "rollercoaster", "pivotal moment", "underscores the importance",
@@ -104,7 +102,7 @@ INDIC_DIGIT_TRANS = str.maketrans({
     for d in range(10)
 })
 
-# દરેક પોસ્ટ માટે અલગ-અલગ 6 પ્રીમિયમ સ્ટુડિયો થમ્બનેલ થીમ્સ
+# દરેક આર્ટિકલ માટે અલગ-અલગ 6 પ્રીમિયમ સ્ટુડિયો થમ્બનેલ થીમ્સ
 THUMB_THEMES = [
     {"bg1": (10, 22, 46), "bg2": (24, 58, 108), "accent": (250, 204, 21), "accent_txt": (15, 23, 42), "badge": (15, 118, 110), "glow": (56, 189, 248), "chart": (34, 197, 94)},
     {"bg1": (8, 34, 34), "bg2": (16, 86, 80), "accent": (253, 224, 71), "accent_txt": (15, 23, 42), "badge": (234, 88, 12), "glow": (45, 212, 191), "chart": (74, 222, 128)},
@@ -116,7 +114,7 @@ THUMB_THEMES = [
 
 
 # ==========================================
-# 2. CORE HELPERS & SQLITE DUPLICATE LOCK
+# 2. CORE HELPERS & SQLITE HISTORY
 # ==========================================
 def get_ist_now():
     return datetime.now(IST_TZ)
@@ -160,9 +158,8 @@ def classify_cap(mkt_cap):
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS debtfree_posted (
+            CREATE TABLE IF NOT EXISTS debtfree_single_posts (
                 post_key TEXT PRIMARY KEY,
-                stock_name TEXT,
                 title TEXT,
                 blog_url TEXT,
                 posted_at TEXT
@@ -171,27 +168,23 @@ def init_db():
         conn.commit()
 
 
-def is_recently_posted_in_db(post_key, stock_name="", days_cooldown=14):
+def is_posted_today(post_key):
     with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute("SELECT 1 FROM debtfree_posted WHERE post_key = ?", (post_key,)).fetchone()
-        if row:
-            return True
-        if stock_name:
-            cutoff = (get_ist_now() - timedelta(days=days_cooldown)).isoformat()
-            row2 = conn.execute(
-                "SELECT 1 FROM debtfree_posted WHERE LOWER(stock_name) = ? AND posted_at >= ?",
-                (stock_name.lower().strip(), cutoff),
-            ).fetchone()
-            if row2:
-                return True
-    return False
+        row = conn.execute("SELECT 1 FROM debtfree_single_posts WHERE post_key = ?", (post_key,)).fetchone()
+        return row is not None
 
 
-def save_in_db(post_key, stock_name, title, blog_url):
+def get_total_posted_count():
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT COUNT(*) FROM debtfree_single_posts").fetchone()
+        return int(row[0]) if row else 0
+
+
+def save_posted_record(post_key, title, blog_url):
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO debtfree_posted(post_key, stock_name, title, blog_url, posted_at) VALUES(?, ?, ?, ?, ?)",
-            (post_key, stock_name.strip(), title, blog_url, get_ist_now().isoformat()),
+            "INSERT OR IGNORE INTO debtfree_single_posts(post_key, title, blog_url, posted_at) VALUES(?, ?, ?, ?)",
+            (post_key, title, blog_url, get_ist_now().isoformat()),
         )
         conn.commit()
 
@@ -200,7 +193,6 @@ def save_in_db(post_key, stock_name, title, blog_url):
 # 3. BAD NEWS SAFETY FILTER (INTERNAL REJECT ONLY)
 # ==========================================
 def has_bad_news_risk(comp_name):
-    """માત્ર ફ્રોડ, સ્કેમ, ED/IT રેઈડ કે SEBI બેન વાળા શેર રિજેક્ટ કરવા માટેનું સેફ્ટી ચેક."""
     try:
         q = urllib.parse.quote(f"{comp_name} share India")
         rss_url = build_url(["news", "google", "com"], f"/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en")
@@ -231,7 +223,7 @@ def load_author_photo():
         if fname.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and not fname.startswith("thumb_"):
             print(f"📸 Auto-detected author photo: {fname}")
             return Image.open(fname).convert("RGBA")
-    print("⚠️ Author photo not found in repo root; generating clean editorial thumbnail without cutout.")
+    print("⚠️ Author photo not found in repo root; generating clean editorial thumbnail.")
     return None
 
 
@@ -324,7 +316,6 @@ def draw_market_chart_bg(canvas, th, seed_str):
 
 
 def create_and_push_unique_thumbnail(main_label, thumb_headline, badge_text, sub_info, slug_id, theme_index=0):
-    """1280x720 દરેક પોસ્ટ માટે અલગ પ્રીમિયમ થીમ અને તમારા ફોટા સાથેનું ક્લીન થમ્બનેલ."""
     W, H = 1280, 720
     th = THUMB_THEMES[theme_index % len(THUMB_THEMES)]
 
@@ -402,7 +393,7 @@ def create_and_push_unique_thumbnail(main_label, thumb_headline, badge_text, sub
     draw.text((TEXT_X + 28, 57), clean_badge, font=f_badge, fill=(255, 255, 255, 255))
 
     clean_main = " ".join(re.sub(r"[^\x20-\x7E&]", "", str(main_label)).split()).upper()[:26]
-    f_main, main_lines = fit_text_box(draw, clean_main, MAX_W - 28, start_sz=54, min_sz=34, max_lines=2)
+    f_main, main_lines = fit_text_box(draw, clean_main, MAX_W - 28, start_sz=56, min_sz=34, max_lines=2)
     y_cur = 128
     for idx, line in enumerate(main_lines):
         lb = draw.textbbox((0, 0), line, font=f_main)
@@ -443,7 +434,7 @@ def create_and_push_unique_thumbnail(main_label, thumb_headline, badge_text, sub
     date_str = get_ist_now().strftime("%d %b %Y").upper()
     draw.text((350, bar_y + 23), f"FUNDAMENTAL RESEARCH   •   {date_str}", font=f_meta, fill=(226, 232, 240, 255))
 
-    filename = f"thumb_df_{slug_id}.jpg"
+    filename = f"thumb_top10_{slug_id}.jpg"
     out_path = os.path.join(THUMBNAIL_DIR, filename)
     canvas.convert("RGB").save(out_path, "JPEG", quality=92, optimize=True)
     print(f"🖼️ Generated unique thumbnail: {out_path}")
@@ -453,7 +444,7 @@ def create_and_push_unique_thumbnail(main_label, thumb_headline, badge_text, sub
             subprocess.run(["git", "config", "--local", "user.email", "action@github.com"], check=False)
             subprocess.run(["git", "config", "--local", "user.name", "MarketMunafa Bot"], check=False)
             subprocess.run(["git", "add", out_path], check=True)
-            subprocess.run(["git", "commit", "-m", f"Add fundamental thumbnail {filename}"], check=False)
+            subprocess.run(["git", "commit", "-m", f"Add Top 10 thumbnail {filename}"], check=False)
             push_res = subprocess.run(["git", "push"], capture_output=True, text=True)
             if push_res.returncode != 0:
                 print(f"⚠️ Git push warning: {push_res.stderr.strip()}")
@@ -600,9 +591,8 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None, pw_page=None
                     de_ratio = float(m.group(1))
                     break
 
-        borrowings = 0.0
         if de_ratio is None:
-            equity = 0.0
+            borrowings, equity = 0.0, 0.0
             bs_sec = soup.find("section", id="balance-sheet")
             if bs_sec:
                 for tr in bs_sec.find_all("tr"):
@@ -708,7 +698,6 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None, pw_page=None
             "eps": eps,
             "div_yield": round(div_yield, 2),
             "de_ratio": round(de_ratio, 2),
-            "borrowings_cr": round(borrowings, 1),
             "face_value": round(face_val, 1),
             "promoter_holding": round(promoter_holding, 2),
             "sector": sector,
@@ -717,12 +706,10 @@ def fetch_screener_full_fundamentals(comp_name, comp_url_path=None, pw_page=None
             "low_52w": round(low_52w, 2),
             "pct_below_high": pct_below_high,
             "q_rev_curr": round(q_rev_curr, 2),
-            "q_rev_prev": round(q_rev_prev, 2),
             "q_rev_growth": q_rev_growth,
             "q_ebitda_curr": round(q_ebitda_curr, 2),
             "q_ebitda_growth": q_ebitda_growth,
             "q_np_curr": round(q_np_curr, 2),
-            "q_np_prev": round(q_np_prev, 2),
             "q_np_growth": q_np_growth,
             "y_sales_growth": y_sales_growth,
             "y_np_growth": y_np_growth,
@@ -830,11 +817,11 @@ def scan_best_stocks():
     no_move_candidates = [s for s in all_scanned if s["de_ratio"] <= 0.30 and (s["q_np_growth"] > 5 or s["y_np_growth"] > 5)]
     top_5_nm = sorted(no_move_candidates, key=lambda x: x["pct_below_high"], reverse=True)[:5]
 
-    return all_scanned, top_5_q, top_5_y, top_5_nm
+    return top_5_q, top_5_y, top_5_nm
 
 
 # ==========================================
-# 6. GEMINI 3.5 FLASH-LITE JSON CALLER & 200/200 GATE
+# 6. GEMINI 3.5 FLASH-LITE & STRICT 200/200 GATE
 # ==========================================
 def call_gemini_json(prompt, temperature=0.25):
     if not GEMINI_KEYS:
@@ -881,10 +868,15 @@ def script_stats(text, unicode_range):
     return target_chars, (target_chars / total if total > 0 else 0.0)
 
 
-def flatten_lang_pack(pack):
+def flatten_mega_pack(pack):
     parts = [str(pack.get("lead", ""))]
     parts.extend(str(x) for x in (pack.get("highlights") or []))
-    parts.extend(str(x) for x in (pack.get("hooks") or []))
+    for k in ("q_stock_notes", "y_stock_notes", "nm_stock_notes"):
+        for item in (pack.get(k) or []):
+            if isinstance(item, dict):
+                parts.append(str(item.get("analysis", "")))
+            else:
+                parts.append(str(item))
     for sec in (pack.get("sections") or []):
         parts.append(str(sec.get("heading", "")))
         parts.append(str(sec.get("body", "")))
@@ -894,23 +886,30 @@ def flatten_lang_pack(pack):
     return " ".join(parts)
 
 
-def run_hard_python_gate(bundle):
-    """100 પોઈન્ટનો કડક Python ગેટ: એક પણ ભૂલ હશે તો 100/100 નહીં મળે."""
+def run_hard_python_gate(bundle, expected_counts):
+    """100 પોઈન્ટનો કડક Python હાર્ડ ગેટ — એક પણ ભૂલ હશે તો 100/100 નહીં મળે."""
     failures = []
     packs = bundle.get("lang_packs") or {}
+    q_cnt, y_cnt, nm_cnt = expected_counts
 
+    # 1) અંગ્રેજી પેક
     en_pack = packs.get("en") or {}
-    en_flat = flatten_lang_pack(en_pack)
+    en_flat = flatten_mega_pack(en_pack)
     en_words = len(re.findall(r"[A-Za-z0-9]+", en_flat))
     if en_words < MIN_ENGLISH_WORDS:
-        failures.append(f"English article too short ({en_words} words; minimum {MIN_ENGLISH_WORDS} required for Google News & AdSense).")
-    if len(en_pack.get("sections") or []) < 3:
-        failures.append("English pack must have 3 complete analysis sections.")
-    if len(en_pack.get("faqs") or []) < 3:
-        failures.append("English pack must have 3 complete FAQs.")
+        failures.append(f"English report too short ({en_words} words; minimum {MIN_ENGLISH_WORDS} required).")
+    if len(en_pack.get("q_stock_notes") or []) < q_cnt:
+        failures.append(f"en_pack.q_stock_notes must have {q_cnt} stock analyses.")
+    if len(en_pack.get("y_stock_notes") or []) < y_cnt:
+        failures.append(f"en_pack.y_stock_notes must have {y_cnt} stock analyses.")
+    if len(en_pack.get("nm_stock_notes") or []) < nm_cnt:
+        failures.append(f"en_pack.nm_stock_notes must have {nm_cnt} bonus stock analyses.")
+    if len(en_pack.get("sections") or []) < 2 or len(en_pack.get("faqs") or []) < 3:
+        failures.append("English pack must have at least 2 editorial sections and 3 FAQs.")
     if re.search(r"[\u0900-\u0D7F]", en_flat):
         failures.append("English pack contains non-English Indic characters.")
 
+    # 2) ગુજરાતી પેક (લિપિ શુદ્ધતા અને બધા સ્ટોક નોટ્સ)
     gu_pack = packs.get("gu") or {}
     gu_lead_c, gu_lead_r = script_stats(gu_pack.get("lead", ""), r"\u0A80-\u0AFF")
     if gu_lead_c < 35 or gu_lead_r < 0.35:
@@ -919,14 +918,20 @@ def run_hard_python_gate(bundle):
         c, r = script_stats(item, r"\u0A80-\u0AFF")
         if c < 14 or r < 0.25:
             failures.append(f"Gujarati highlight #{idx} leaked into English.")
-    for idx, item in enumerate((gu_pack.get("hooks") or [])[:4], 1):
-        c, r = script_stats(item, r"\u0A80-\u0AFF")
-        if c < 14 or r < 0.25:
-            failures.append(f"Gujarati takeaway #{idx} leaked into English.")
-    gu_all_c, gu_all_r = script_stats(flatten_lang_pack(gu_pack), r"\u0A80-\u0AFF")
-    if gu_all_c < 900 or gu_all_r < 0.45:
+    for list_k, exp_n in (("q_stock_notes", q_cnt), ("y_stock_notes", y_cnt), ("nm_stock_notes", nm_cnt)):
+        arr = gu_pack.get(list_k) or []
+        if len(arr) < exp_n:
+            failures.append(f"gu.{list_k} missing items (expected {exp_n}, got {len(arr)}).")
+        for idx, item in enumerate(arr[:exp_n], 1):
+            txt = item.get("analysis", "") if isinstance(item, dict) else str(item)
+            c, r = script_stats(txt, r"\u0A80-\u0AFF")
+            if c < 20 or r < 0.22:
+                failures.append(f"gu.{list_k}[{idx}] leaked into English.")
+    gu_all_c, gu_all_r = script_stats(flatten_mega_pack(gu_pack), r"\u0A80-\u0AFF")
+    if gu_all_c < 1400 or gu_all_r < 0.42:
         failures.append(f"Gujarati full article too short or too much English (gu_chars={gu_all_c}, ratio={gu_all_r:.2f}).")
 
+    # 3) હિન્દી પેક (લિપિ શુદ્ધતા અને બધા સ્ટોક નોટ્સ)
     hi_pack = packs.get("hi") or {}
     hi_lead_c, hi_lead_r = script_stats(hi_pack.get("lead", ""), r"\u0900-\u097F")
     if hi_lead_c < 35 or hi_lead_r < 0.35:
@@ -935,11 +940,21 @@ def run_hard_python_gate(bundle):
         c, r = script_stats(item, r"\u0900-\u097F")
         if c < 14 or r < 0.25:
             failures.append(f"Hindi highlight #{idx} leaked into English.")
-    hi_all_c, hi_all_r = script_stats(flatten_lang_pack(hi_pack), r"\u0900-\u097F")
-    if hi_all_c < 900 or hi_all_r < 0.45:
+    for list_k, exp_n in (("q_stock_notes", q_cnt), ("y_stock_notes", y_cnt), ("nm_stock_notes", nm_cnt)):
+        arr = hi_pack.get(list_k) or []
+        if len(arr) < exp_n:
+            failures.append(f"hi.{list_k} missing items (expected {exp_n}, got {len(arr)}).")
+        for idx, item in enumerate(arr[:exp_n], 1):
+            txt = item.get("analysis", "") if isinstance(item, dict) else str(item)
+            c, r = script_stats(txt, r"\u0900-\u097F")
+            if c < 20 or r < 0.22:
+                failures.append(f"hi.{list_k}[{idx}] leaked into English.")
+    hi_all_c, hi_all_r = script_stats(flatten_mega_pack(hi_pack), r"\u0900-\u097F")
+    if hi_all_c < 1400 or hi_all_r < 0.42:
         failures.append(f"Hindi full article too short or too much English (hi_chars={hi_all_c}, ratio={hi_all_r:.2f}).")
 
-    all_text = " ".join([en_flat, flatten_lang_pack(gu_pack), flatten_lang_pack(hi_pack), str(bundle.get("seo_title", ""))])
+    # 4) Markdown લીક + AI ક્લિશે અને પોલિસી ચેક
+    all_text = " ".join([en_flat, flatten_mega_pack(gu_pack), flatten_mega_pack(hi_pack), str(bundle.get("seo_title", ""))])
     if "**" in all_text or "##" in all_text:
         failures.append("Raw markdown (** or ##) found. Remove all markdown symbols.")
     low_all = all_text.lower()
@@ -947,61 +962,104 @@ def run_hard_python_gate(bundle):
     if banned_hits:
         failures.append(f"Robotic AI or policy-violating phrases found: {banned_hits}. Rewrite calmly and naturally.")
 
+    # 5) SEO ટાઇટલ અને થમ્બનેલ હેડલાઇન
     seo_t = str(bundle.get("seo_title", "")).strip()
     if len(seo_t) < 42 or len(seo_t) > 90:
-        failures.append(f"seo_title length ({len(seo_t)}) must be between 45 and 84 characters.")
+        failures.append(f"seo_title length ({len(seo_t)}) must be 45-84 chars.")
     th_hl = str(bundle.get("thumb_headline", "")).strip()
     if not th_hl or len(th_hl.split()) > 8:
-        failures.append("thumb_headline must be a crisp 3-7 word English punchline.")
+        failures.append("thumb_headline must be a crisp 3-7 word English headline.")
 
     py_score = 100 if not failures else max(0, 100 - len(failures) * 15)
     return py_score, failures
 
 
-def step1_draft_organic_english(topic_label, context_data, date_only_str):
-    ctx_json = json.dumps(context_data, ensure_ascii=False)
+def compact_stock_record(s):
+    return {
+        "name": s["name"],
+        "cap": s["cap_label"],
+        "sector": s["sector"],
+        "about": s["about_short"][:140],
+        "cmp": s["price"],
+        "mkt_cap_cr": s["mkt_cap"],
+        "pe": s["pe"],
+        "ind_pe": s["ind_pe"],
+        "pb": s["pb"],
+        "book_value": s["book_value"],
+        "roe_pct": s["roe"],
+        "roce_pct": s["roce"],
+        "eps": s["eps"],
+        "div_yield_pct": s["div_yield"],
+        "de_ratio": s["de_ratio"],
+        "promoter_pct": s["promoter_holding"],
+        "high_52w": s["high_52w"],
+        "pct_below_high": s["pct_below_high"],
+        "q_rev_cr": s["q_rev_curr"],
+        "q_rev_yoy_pct": s["q_rev_growth"],
+        "q_ebitda_cr": s["q_ebitda_curr"],
+        "q_ebitda_yoy_pct": s["q_ebitda_growth"],
+        "q_pat_cr": s["q_np_curr"],
+        "q_pat_yoy_pct": s["q_np_growth"],
+        "annual_pat_yoy_pct": s["y_np_growth"],
+    }
+
+
+def step1_draft_organic_english_mega(top_5_q, top_5_y, top_5_nm, date_only_str):
+    payload = {
+        "date": date_only_str,
+        "part1_quarterly_stars": [compact_stock_record(s) for s in top_5_q],
+        "part2_annual_stars": [compact_stock_record(s) for s in top_5_y],
+        "part3_bonus_below_52w_high": [compact_stock_record(s) for s in top_5_nm],
+    }
+    ctx_json = json.dumps(payload, ensure_ascii=False)
+    top3_names = ", ".join(s["name"] for s in (top_5_q[:2] + top_5_y[:1]))
+
     prompt = f"""
-You are a senior Mumbai Chartered Accountant and equity journalist (writing in the calm, natural, human editorial style of Mint or Business Standard) for 'Market Munafa'.
-Write a 100% ORIGINAL, deeply detailed, error-free fundamental research article for {date_only_str} based STRICTLY on the verified Screener financial data below.
+You are a senior Mumbai Chartered Accountant and financial journalist writing in the crisp, calm, authentic human newspaper voice of Mint or Business Standard for 'Market Munafa'.
+Write ONE comprehensive, 100% ORIGINAL, deeply detailed fundamental research article covering all three verified lists below (Part 1: {len(top_5_q)} Quarterly Result Stars, Part 2: {len(top_5_y)} Annual Profit Leaders, Part 3: {len(top_5_nm)} Bonus Low-Debt Stocks Trading Below 52-Week High) for {date_only_str}.
 
-STRICT EDITORIAL, GOOGLE NEWS & ADSENSE RULES:
-1. HUMAN ORGANIC JOURNALISM: Write like a real Indian equity editor—direct, factual, crisp prose. Zero hype, zero robotic AI clichés ('delve', 'tapestry', 'in conclusion', 'game-changer', 'ever-evolving', 'rollercoaster', 'it is worth noting'). Zero markdown (** or ##).
-2. ZERO BUY/SELL TIPS OR FAKE PRICE TARGETS: Never give buy/sell calls, never promise returns, and never invent future target prices. Keep analysis 100% educational and balanced (mentioning both strengths and valuation/sector risks).
-3. GOOGLE NEWS & ADSENSE WORD COUNT: Write 580 to 740 words of genuine analytical substance across the English lead, highlights, 3 sections, and 3 FAQs.
-4. 100% NUMBER ACCURACY: Every single figure (CMP, Market Cap, P/E, Industry P/E, ROE, ROCE, Debt-to-Equity, Quarterly & Annual Profit Growth, 52W High/Low, Promoter Holding) MUST match the verified data below exactly.
+STRICT JOURNALISTIC, GOOGLE NEWS & ADSENSE RULES:
+1. HUMAN ORGANIC WRITING: Write like an experienced Indian equity editor—direct, specific, natural prose. Zero hype, zero robotic AI clichés ('delve', 'tapestry', 'in conclusion', 'game-changer', 'ever-evolving', 'rollercoaster', 'it is worth noting'). Zero markdown (** or ##).
+2. ZERO BUY/SELL TIPS OR FAKE PRICE TARGETS: Never give buy/sell calls, never promise returns, and never invent target prices. Keep every stock note balanced (covering earnings growth, Debt-to-Equity, ROE, Stock P/E vs Industry P/E, and valuation/sector caution).
+3. EXACT NUMBER ACCURACY: Every single number MUST match the Verified Screener Data below 100%.
+4. COMPLETE STOCK COVERAGE:
+   - `q_stock_notes`: EXACTLY {len(top_5_q)} objects in the EXACT same order as `part1_quarterly_stars`, each with 45-65 words of sharp, natural fundamental commentary.
+   - `y_stock_notes`: EXACTLY {len(top_5_y)} objects in the EXACT same order as `part2_annual_stars`, each with 45-65 words of sharp, natural fundamental commentary.
+   - `nm_stock_notes`: EXACTLY {len(top_5_nm)} objects in the EXACT same order as `part3_bonus_below_52w_high`, each with 50-70 words explaining why the stock is trading below its 52-week high despite low debt and strong earnings, and what metrics investors track next.
 
-VERIFIED FUNDAMENTAL DATA ({topic_label}):
+VERIFIED SCREENER DATA:
 {ctx_json}
 
 Return ONLY valid JSON:
 {{
-  "seo_title": "Keyword-first 54-78 char natural English Google News headline for {date_only_str}",
-  "meta_description": "140-152 char factual English meta description with key verified figures",
-  "thumb_headline": "Crisp 3-6 word English headline for thumbnail (e.g., 'PAT +38% YoY | ROE 24% | LOW DEBT')",
-  "thumb_badge": "2-3 word English badge (e.g., 'DEBT-FREE STOCK' or 'TOP 10 STOCKS')",
+  "seo_title": "Keyword-first 56-78 char natural English Google News headline for {date_only_str} featuring {top3_names}",
+  "meta_description": "142-152 char crisp factual English meta summary naming {top3_names} and low-debt profit growth",
+  "thumb_headline": "Crisp 3-6 word English punchline for thumbnail (e.g., 'DEBT-FREE BEST RESULT STOCKS')",
   "en_pack": {{
-    "lead": "65-80 word crisp news lead summarizing the exact financial metrics, profit growth, Debt-to-Equity, and ROE.",
+    "lead": "70-85 word sharp newspaper lead introducing today's screen (Market Cap >= ₹500 Cr, Low Debt-to-Equity, ROE >= 12%) and top performers.",
     "highlights": [
-      "Factual highlight 1 with exact verified Profit/Revenue growth figures.",
-      "Factual highlight 2 covering Balance Sheet strength (Debt-to-Equity, Market Cap, Promoter Holding).",
-      "Factual highlight 3 comparing Stock P/E vs Industry P/E, P/B, and ROE.",
-      "Factual highlight 4 noting 52-Week High/Low positioning and key operational context."
+      "Highlight 1 summarizing the screening filter (Market Cap >= ₹500 Cr, Low D/E, Quarterly PAT >= ₹10 Cr).",
+      "Highlight 2 spotlighting top Quarterly Profit Growth leaders with exact YoY %.",
+      "Highlight 3 spotlighting top Annual Profit Growth & high-ROE companies.",
+      "Highlight 4 explaining the Bonus 5 Low-Debt stocks trading at a discount to 52-Week High."
     ],
-    "hooks": [
-      "Sharp takeaway 1 with exact verified figure.",
-      "Sharp takeaway 2 on earnings quality and operating margins.",
-      "Sharp takeaway 3 on valuation comparison against sector peers.",
-      "Sharp takeaway 4 on balanced risks to monitor ahead."
+    "q_stock_notes": [
+      {{"name": "Exact Stock Name", "analysis": "45-65 word organic fundamental commentary with exact verified figures."}}
+    ],
+    "y_stock_notes": [
+      {{"name": "Exact Stock Name", "analysis": "45-65 word organic fundamental commentary with exact verified figures."}}
+    ],
+    "nm_stock_notes": [
+      {{"name": "Exact Stock Name", "analysis": "50-70 word organic commentary on 52W discount, low debt, and what to track."}}
     ],
     "sections": [
-      {{"heading": "Earnings Performance & Financial Growth Breakdown", "body": "160-185 words examining exact quarterly/annual Revenue, EBITDA, and Net Profit growth and business context."}},
-      {{"heading": "Balance Sheet Resilience, Debt Profile & Valuation Check", "body": "160-185 words objectively comparing Debt-to-Equity, ROE, EPS, Book Value, Stock P/E vs Industry P/E, and 52W range."}},
-      {{"heading": "Key Opportunities & Risk Factors for Long-Term Watchlists", "body": "135-160 words discussing margin sustainability, valuation comfort, and sector headwinds neutrally without buy/sell tips."}}
+      {{"heading": "Why Low Debt and High ROE Matter in Today's Market", "body": "140-165 words of clear, human fundamental insight on interest coverage, balance sheet safety, and earnings consistency."}},
+      {{"heading": "Valuation Discipline & Key Risks for Watchlists", "body": "140-165 words discussing P/E vs Industry P/E, cyclicality, and margin risks neutrally without buy/sell advice."}}
     ],
     "faqs": [
-      {{"q": "Natural Google search question 1 about {topic_label} financials?", "a": "Direct 2-sentence factual answer with exact verified figures."}},
-      {{"q": "Natural Google search question 2 about Debt-to-Equity and ROE?", "a": "Direct 2-sentence factual answer."}},
-      {{"q": "Natural Google search question 3 about valuation vs industry peers?", "a": "Direct 2-sentence factual answer."}}
+      {{"q": "Which low-debt stocks reported strong quarterly profit growth on {date_only_str}?", "a": "Direct 2-sentence factual answer naming the top Quarterly Stars and their verified metrics."}},
+      {{"q": "Why do strong fundamental stocks sometimes trade below their 52-week high?", "a": "Direct 2-sentence factual answer citing sector rotation, valuation cooling, and broader consolidation."}},
+      {{"q": "What financial ratios are used to screen these debt-free and low-debt companies?", "a": "Direct 2-sentence factual answer citing Market Cap >= ₹500 Cr, Debt-to-Equity <= 0.55, ROE >= 12%, and YoY profit growth."}}
     ]
   }}
 }}
@@ -1010,45 +1068,39 @@ Return ONLY valid JSON:
     return parse_json_safely(raw)
 
 
-def step2_write_native_indic_pack(en_pack, topic_label, lang_code, lang_name):
-    """Google Translate વગર સીધું કુદરતી અખબારી ગુજરાતી કે હિન્દીમાં લખે છે."""
+def step2_write_native_indic_mega(en_pack, lang_code, lang_name):
+    """Google Translate વગર સીધું કુદરતી અખબારી ગુજરાતી કે હિન્દીમાં આખો મેગા-આર્ટિકલ લખે છે."""
     style = (
-        "Divya Bhaskar Business / Gujarat Samachar Business (natural everyday Gujarati spoken by Gujarati investors today, never stiff or textbook)"
+        "Divya Bhaskar Business / Gujarat Samachar Business (natural everyday Gujarati used by Gujarati investors today, never stiff or textbook)"
         if lang_code == "gu"
-        else "Mint Hindi / Economic Times Hindi (fluent modern Hindi used by Indian investors today, never awkward literal translation)"
+        else "Mint Hindi / Economic Times Hindi (fluent contemporary Hindi used by Indian investors today, never awkward literal translation)"
     )
     en_json = json.dumps(en_pack, ensure_ascii=False)
 
     prompt = f"""
-You are a veteran native {lang_name} stock market journalist writing in the warm, crisp, natural newspaper style of {style}.
-Rewrite the verified English fundamental report below into 100% authentic, human-sounding {lang_name}.
+You are a veteran native {lang_name} stock market journalist writing in the crisp, human newspaper style of {style}.
+Rewrite the complete verified English fundamental report below into 100% authentic, natural {lang_name}.
 
 NON-NEGOTIABLE RULES:
-1. WRITE EVERY SINGLE SENTENCE IN {lang_name} SCRIPT: `lead`, EVERY bullet in `highlights` and `hooks`, EVERY section `heading` & `body`, and EVERY FAQ `q` & `a` MUST be in fluent {lang_name} script — NEVER leave English sentences!
+1. WRITE EVERY SINGLE SENTENCE IN {lang_name} SCRIPT: `lead`, EVERY bullet in `highlights`, EVERY `analysis` in `q_stock_notes`, `y_stock_notes`, and `nm_stock_notes`, EVERY section `heading` & `body`, and EVERY FAQ `q` & `a` MUST be in fluent {lang_name} script — NEVER leave full sentences in English!
 2. PRESERVE ENGLISH DIGITS (0-9) & COMPANY/FINANCIAL TERMS ONLY:
-   - Keep ALL numbers in English Arabic digits (`0-9`, e.g., `₹1,250 Cr`, `+28.4%`, `0.05`, `52W`).
-   - Keep company/stock names and standard market acronyms in English (`{topic_label}`, `NSE`, `BSE`, `SEBI`, `P/E`, `ROE`, `ROCE`, `EPS`, `P/B`, `EBITDA`, `PAT`, `Debt-to-Equity`, `CMP`).
-3. KEEP 100% OF FACTS & LENGTH: Do not shorten paragraphs or change any number. Zero markdown (`**`, `##`).
+   - Keep ALL numbers in English Arabic digits (`0-9`, e.g., `₹1,250 Cr`, `+34.2%`, `0.05`, `52W`).
+   - Keep `"name"` fields, stock names, and standard market acronyms strictly in English (`NSE`, `BSE`, `P/E`, `ROE`, `ROCE`, `EPS`, `P/B`, `EBITDA`, `PAT`, `Debt-to-Equity`, `CMP`).
+3. KEEP EXACT ARRAY LENGTHS & 100% OF FACTS: Do not drop any stock note or change any number. Zero markdown (`**`, `##`).
 
 VERIFIED ENGLISH REPORT:
 {en_json}
 
-Return ONLY valid JSON:
+Return ONLY valid JSON with exact same structure inside `"pack"`:
 {{
   "pack": {{
-    "lead": "Natural {lang_name} lead paragraph",
-    "highlights": ["Highlight 1", "Highlight 2", "Highlight 3", "Highlight 4"],
-    "hooks": ["Takeaway 1", "Takeaway 2", "Takeaway 3", "Takeaway 4"],
-    "sections": [
-      {{"heading": "Heading 1", "body": "Full natural {lang_name} paragraph"}},
-      {{"heading": "Heading 2", "body": "Full natural {lang_name} paragraph"}},
-      {{"heading": "Heading 3", "body": "Full natural {lang_name} paragraph"}}
-    ],
-    "faqs": [
-      {{"q": "Question 1?", "a": "Answer 1"}},
-      {{"q": "Question 2?", "a": "Answer 2"}},
-      {{"q": "Question 3?", "a": "Answer 3"}}
-    ]
+    "lead": "...",
+    "highlights": ["...", "...", "...", "..."],
+    "q_stock_notes": [{{"name": "Exact English Name", "analysis": "Natural {lang_name} commentary"}}],
+    "y_stock_notes": [{{"name": "Exact English Name", "analysis": "Natural {lang_name} commentary"}}],
+    "nm_stock_notes": [{{"name": "Exact English Name", "analysis": "Natural {lang_name} commentary"}}],
+    "sections": [{{"heading": "...", "body": "..."}}],
+    "faqs": [{{"q": "...", "a": "..."}}]
   }}
 }}
 """
@@ -1057,31 +1109,31 @@ Return ONLY valid JSON:
     return enforce_english_digits(parsed) if parsed else None
 
 
-def step3_chief_editor_audit_and_fix(bundle, context_data, py_failures):
+def step3_chief_editor_audit_and_fix(bundle, raw_payload, py_failures):
     alerts = (
         "CRITICAL HARD ERRORS FROM PYTHON GATE (MUST FIX 100% OF THESE):\n- " + "\n- ".join(py_failures)
         if py_failures else "Automated Python Gate passed 100/100! Perform a final ruthless factual, arithmetic, grammar, and human-readability audit."
     )
-    ctx_json = json.dumps(context_data, ensure_ascii=False)
+    ctx_json = json.dumps(raw_payload, ensure_ascii=False)
     bundle_json = json.dumps(bundle, ensure_ascii=False)
 
     prompt = f"""
 You are the Ruthless Chief Editor, Chartered Accountant, and Google News SEO Auditor of 'Market Munafa'.
-Inspect this complete trilingual fundamental research report JSON against the Verified Screener Data and FIX EVERY SINGLE ERROR.
+Audit this complete trilingual Top-10 Debt-Free Stocks mega-report JSON against the Verified Screener Data and FIX EVERY SINGLE ERROR.
 
 {alerts}
 
 MANDATORY 100-POINT AUDIT CHECKLIST:
-1. 100% FACT & NUMBER ACCURACY: Verify every CMP, Market Cap, P/E, Industry P/E, ROE, Debt-to-Equity, Quarterly/Annual Profit Growth, and 52W High/Low across EN, GU, and HI matches the Verified Data below. Fix any mismatch immediately.
-2. NATURAL HUMAN JOURNALISM (ZERO BOT FEEL): Ensure EN, GU, and HI read smoothly like an authentic human business journalist. Remove any stiff or robotic phrasing.
+1. 100% FACT & NUMBER ACCURACY: Verify every CMP, Market Cap, P/E, Industry P/E, ROE, Debt-to-Equity, Quarterly/Annual Profit Growth, and 52W discount across EN, GU, and HI matches the Verified Screener Data. Fix any mismatch immediately.
+2. NATURAL HUMAN JOURNALISM (ZERO BOT FEEL): Ensure EN, GU, and HI read smoothly like an authentic human business newspaper. Remove any stiff or robotic phrasing.
 3. STRICT SCRIPT PURITY:
-   - `lang_packs.gu` MUST be 100% Gujarati script (only stock names, acronyms & 0-9 digits in English).
-   - `lang_packs.hi` MUST be 100% Devanagari Hindi script (only stock names, acronyms & 0-9 digits in English).
-   - `lang_packs.en` MUST be crisp Indian English (>= 480 words).
-4. GOOGLE NEWS & ADSENSE SAFETY: Zero buy/sell recommendations, zero fake targets, zero markdown (`**`, `##`).
-5. HONEST SCORING: Give `"editor_score": 100` ONLY IF every single criterion above is genuinely 100% flawless AFTER your fixes.
+   - `lang_packs.gu` MUST be 100% Gujarati script (only stock names, financial acronyms & 0-9 digits in English).
+   - `lang_packs.hi` MUST be 100% Devanagari Hindi script (only stock names, financial acronyms & 0-9 digits in English).
+   - `lang_packs.en` MUST be crisp Indian English (>= {MIN_ENGLISH_WORDS} words).
+4. GOOGLE NEWS & ADSENSE SAFETY: Zero buy/sell tips, zero fake price targets, zero markdown (`**`, `##`).
+5. HONEST SCORING: Give `"editor_score": 100` ONLY IF every single check above is genuinely 100% flawless AFTER your fixes.
 
-VERIFIED FUNDAMENTAL DATA:
+VERIFIED SCREENER DATA:
 {ctx_json}
 
 CURRENT BUNDLE TO AUDIT & FIX:
@@ -1094,36 +1146,43 @@ Return ONLY valid JSON containing ALL original keys of the bundle PLUS `"editor_
     return enforce_english_digits(parsed) if parsed else None
 
 
-def generate_and_verify_200_of_200(topic_label, context_data, date_only_str):
-    """સીધી પોસ્ટ બંધ — Python 100/100 + Chief Editor 100/100 = 200/200 પાસ થાય તો જ પબ્લિશ થશે."""
-    print(f"   ✍️ Step 1/3: Drafting organic English fundamental report for {topic_label}...")
-    en_base = step1_draft_organic_english(topic_label, context_data, date_only_str)
+def generate_and_verify_200_mega_article(top_5_q, top_5_y, top_5_nm, date_only_str):
+    raw_payload = {
+        "date": date_only_str,
+        "part1_quarterly_stars": [compact_stock_record(s) for s in top_5_q],
+        "part2_annual_stars": [compact_stock_record(s) for s in top_5_y],
+        "part3_bonus_below_52w_high": [compact_stock_record(s) for s in top_5_nm],
+    }
+    expected_counts = (len(top_5_q), len(top_5_y), len(top_5_nm))
+
+    print("✍️ Step 1/3: Drafting complete organic English mega-article...")
+    en_base = step1_draft_organic_english_mega(top_5_q, top_5_y, top_5_nm, date_only_str)
     if not en_base or not en_base.get("en_pack"):
         return None
     en_pack = en_base.pop("en_pack")
-    time.sleep(1.5)
+    time.sleep(2)
 
-    print(f"   ✍️ Step 2/3: Writing native Gujarati editorial report for {topic_label}...")
-    gu_res = step2_write_native_indic_pack(en_pack, topic_label, "gu", "Gujarati")
+    print("✍️ Step 2/3: Writing native Gujarati mega-article...")
+    gu_res = step2_write_native_indic_mega(en_pack, "gu", "Gujarati")
     if not gu_res or not gu_res.get("pack"):
         return None
-    time.sleep(1.5)
+    time.sleep(2)
 
-    print(f"   ✍️ Step 3/3: Writing native Hindi editorial report for {topic_label}...")
-    hi_res = step2_write_native_indic_pack(en_pack, topic_label, "hi", "Hindi")
+    print("✍️ Step 3/3: Writing native Hindi mega-article...")
+    hi_res = step2_write_native_indic_mega(en_pack, "hi", "Hindi")
     if not hi_res or not hi_res.get("pack"):
         return None
-    time.sleep(1.5)
+    time.sleep(2)
 
     bundle = dict(en_base)
     bundle["lang_packs"] = {"gu": gu_res["pack"], "hi": hi_res["pack"], "en": en_pack}
     bundle = enforce_english_digits(bundle)
 
     for rnd in range(1, MAX_AUDIT_FIX_ROUNDS + 1):
-        pre_py_score, pre_py_failures = run_hard_python_gate(bundle)
-        print(f"   🔎 Audit Round {rnd}/{MAX_AUDIT_FIX_ROUNDS} [{topic_label}] | Pre-Fix Python Gate: {pre_py_score}/100 | Failures: {len(pre_py_failures)}")
+        pre_py_score, pre_py_failures = run_hard_python_gate(bundle, expected_counts)
+        print(f"🔎 Audit Round {rnd}/{MAX_AUDIT_FIX_ROUNDS} | Pre-Fix Python Gate: {pre_py_score}/100 | Failures: {len(pre_py_failures)}")
 
-        audited = step3_chief_editor_audit_and_fix(bundle, context_data, pre_py_failures)
+        audited = step3_chief_editor_audit_and_fix(bundle, raw_payload, pre_py_failures)
         if not audited:
             time.sleep(2)
             continue
@@ -1131,22 +1190,22 @@ def generate_and_verify_200_of_200(topic_label, context_data, date_only_str):
         editor_score = int(audited.get("editor_score", 0))
         issues = audited.get("issues_found") or []
 
-        post_py_score, post_py_failures = run_hard_python_gate(audited)
+        post_py_score, post_py_failures = run_hard_python_gate(audited, expected_counts)
         total_score = post_py_score + editor_score
-        print(f"   📊 Round {rnd} Score [{topic_label}] -> Python: {post_py_score}/100 + Editor: {editor_score}/100 = {total_score}/200")
+        print(f"📊 Round {rnd} Result -> Python: {post_py_score}/100 + Editor: {editor_score}/100 = {total_score}/200")
         if post_py_failures:
-            print(f"      ❌ Remaining Python Errors: {post_py_failures[:3]}")
+            print(f"   ❌ Remaining Python Errors: {post_py_failures[:4]}")
         if issues:
-            print(f"      📝 Editor Notes: {issues[:3]}")
+            print(f"   📝 Editor Notes: {issues[:4]}")
 
         if total_score >= REQUIRED_TOTAL_SCORE and post_py_score == 100 and editor_score == 100 and not post_py_failures:
-            print(f"   ✅ PASSED 200/200 ZERO-ERROR ORGANIC QUALITY GATE for {topic_label}!")
+            print("✅ PASSED 200/200 ZERO-ERROR ORGANIC QUALITY GATE!")
             return audited
 
         bundle = {k: v for k, v in audited.items() if k not in ("editor_score", "issues_found")}
-        time.sleep(2.5)
+        time.sleep(3)
 
-    print(f"   ❌ REJECTED '{topic_label}': Did not achieve strict 200/200 score after {MAX_AUDIT_FIX_ROUNDS} rounds.")
+    print(f"❌ REJECTED: Failed to achieve strict {REQUIRED_TOTAL_SCORE}/200 score after {MAX_AUDIT_FIX_ROUNDS} rounds.")
     return None
 
 
@@ -1179,183 +1238,163 @@ def generate_quickchart_bar_url(stocks, title_text, metric_key, label_text, bar_
     return build_url(["quickchart", "io"], f"/chart?width=750&height=370&backgroundColor=white&c={encoded}")
 
 
-def generate_single_stock_chart(s):
-    labels = ["Q-Rev YoY%", "Q-EBITDA YoY%", "Q-PAT YoY%", "Annual PAT%", "ROE %"]
-    vals = [
-        round(s["q_rev_growth"], 1),
-        round(s["q_ebitda_growth"], 1),
-        round(s["q_np_growth"], 1),
-        round(s["y_np_growth"], 1),
-        round(s["roe"], 1),
-    ]
-    colors = ["#1d4ed8", "#0284c7", "#0f766e", "#16a34a", "#7c3aed"]
-    chart_config = {
-        "type": "bar",
-        "data": {"labels": labels, "datasets": [{"label": f"{s['name']} Growth & Profitability (%)", "data": vals, "backgroundColor": colors, "borderRadius": 6}]},
-        "options": {
-            "plugins": {
-                "title": {"display": True, "text": f"{s['name']} - Key Growth & ROE Metrics (%)", "font": {"size": 15}},
-                "legend": {"display": False},
-                "datalabels": {"display": True, "anchor": "end", "align": "top", "color": "#0f172a", "font": {"weight": "bold"}},
-            },
-            "scales": {"y": {"beginAtZero": True}},
+# ==========================================
+# 8. SINGLE MEGA-ARTICLE HTML BUILDER (3 LANGUAGES + TOC COMPATIBLE)
+# ==========================================
+def render_stock_cards_with_notes(stocks, notes_list, start_num=1, is_bonus=False):
+    out = ""
+    for idx, s in enumerate(stocks):
+        num = start_num + idx
+        note_txt = ""
+        if idx < len(notes_list):
+            item = notes_list[idx]
+            note_txt = item.get("analysis", "") if isinstance(item, dict) else str(item)
+
+        esc_n = html.escape(s["name"])
+        esc_cap = html.escape(s["cap_label"])
+        esc_sec = html.escape(s["sector"])
+        ind_pe_str = str(s["ind_pe"]) if s["ind_pe"] > 0 else "N/A"
+        prom_str = f"{s['promoter_holding']}%" if s["promoter_holding"] > 0 else "N/A"
+        q_rev_g = fmt_pct(s["q_rev_growth"])
+        q_eb_g = fmt_pct(s["q_ebitda_growth"])
+        q_np_g = fmt_pct(s["q_np_growth"])
+        y_np_g = fmt_pct(s["y_np_growth"])
+        border_col = "#d97706" if is_bonus else "#0f766e"
+
+        out += f"""
+        <section style="background:#ffffff; border:1px solid #cbd5e1; border-top:4px solid {border_col}; border-radius:10px; padding:16px; margin-bottom:20px;">
+          <h3 style="margin:0 0 10px 0; font-size:17px; color:#0f172a;">
+            {num}. {esc_n} <span style="font-size:13px; color:#64748b; font-weight:600;">({esc_cap} | {esc_sec})</span>
+          </h3>
+          <div style="width:100%; overflow-x:auto; margin-bottom:12px;">
+            <table style="width:100%; border-collapse:collapse; font-size:13px;">
+              <tbody>
+                <tr style="border-bottom:1px solid #e2e8f0;">
+                  <td style="padding:7px 5px; color:#64748b;">CMP / 52W High</td><td style="padding:7px 5px; text-align:right; font-weight:700; color:#0f172a;">₹{s['price']} / ₹{s['high_52w']}</td>
+                  <td style="padding:7px 5px; color:#64748b; border-left:1px solid #e2e8f0;">Market Cap</td><td style="padding:7px 5px; text-align:right; font-weight:600;">₹{s['mkt_cap']} Cr</td>
+                </tr>
+                <tr style="border-bottom:1px solid #e2e8f0; background:#f8fafc;">
+                  <td style="padding:7px 5px; color:#64748b;">P/E vs Ind P/E</td><td style="padding:7px 5px; text-align:right; font-weight:600;">{s['pe']} vs {ind_pe_str}</td>
+                  <td style="padding:7px 5px; color:#64748b; border-left:1px solid #e2e8f0;">ROE / Debt-Equity</td><td style="padding:7px 5px; text-align:right; font-weight:700; color:#0f766e;">{s['roe']}% / {s['de_ratio']}</td>
+                </tr>
+                <tr style="border-bottom:1px solid #e2e8f0;">
+                  <td style="padding:7px 5px; color:#64748b;">Qtr Rev / EBITDA</td><td style="padding:7px 5px; text-align:right; font-weight:600;">₹{s['q_rev_curr']} Cr ({q_rev_g}) / {q_eb_g}</td>
+                  <td style="padding:7px 5px; color:#64748b; border-left:1px solid #e2e8f0;">Qtr PAT / Annual</td><td style="padding:7px 5px; text-align:right; font-weight:700; color:#1d4ed8;">₹{s['q_np_curr']} Cr ({q_np_g}) / {y_np_g}</td>
+                </tr>
+                <tr style="background:#f8fafc;">
+                  <td style="padding:7px 5px; color:#64748b;">EPS / P/B / Div</td><td style="padding:7px 5px; text-align:right; font-weight:600;">₹{s['eps']} / {s['pb']}x / {s['div_yield']}%</td>
+                  <td style="padding:7px 5px; color:#64748b; border-left:1px solid #e2e8f0;">Promoter / Below 52W</td><td style="padding:7px 5px; text-align:right; font-weight:600;">{prom_str} / -{s['pct_below_high']}%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="margin:0; font-size:15px; line-height:1.8; color:#1e293b;">{html.escape(note_txt)}</p>
+        </section>
+        """
+    return out
+
+
+def render_language_mega_pane(lang_code, is_default, pack, top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, snapshot_html):
+    labels_map = {
+        "gu": {
+            "summary": "મુખ્ય સારાંશ",
+            "highlights": "આ રિપોર્ટની મુખ્ય બાબતો",
+            "part1": "ભાગ 1: ત્રિમાસિક (Quarterly) શ્રેષ્ઠ પરિણામ ધરાવતા ટોપ 5 શેર્સ",
+            "part2": "ભાગ 2: વાર્ષિક (Annual) નફા વૃદ્ધિમાં અગ્રેસર ટોપ 5 શેર્સ",
+            "part3": "ભાગ 3 (બોનસ): ઓછા દેવા છતાં 52-Week High થી નીચે ટ્રેડ થતા 5 શેર્સ",
+            "faq": "રોકાણકારોના વારંવાર પૂછાતા પ્રશ્નો (FAQs)",
+        },
+        "hi": {
+            "summary": "मुख्य सारांश",
+            "highlights": "इस रिपोर्ट की प्रमुख बातें",
+            "part1": "भाग 1: तिमाही (Quarterly) बेहतरीन नतीजों वाले टॉप 5 शेयर",
+            "part2": "भाग 2: सालाना (Annual) मुनाफा वृद्धि में आगे टॉप 5 शेयर",
+            "part3": "भाग 3 (बोनस): कम कर्ज के बावजूद 52-Week High से नीचे ट्रेड कर रहे 5 शेयर",
+            "faq": "निवेशकों के अक्सर पूछे जाने वाले प्रश्न (FAQs)",
+        },
+        "en": {
+            "summary": "Executive Summary",
+            "highlights": "Key Screening Highlights",
+            "part1": "Part 1: Top 5 Quarterly Best Result Stocks (Low Debt)",
+            "part2": "Part 2: Top 5 Annual Profit Growth Leaders",
+            "part3": "Part 3 (Bonus): 5 Low-Debt Stocks Trading Below 52-Week High",
+            "faq": "Frequently Asked Questions (FAQs)",
         },
     }
-    encoded = urllib.parse.quote(json.dumps(chart_config))
-    return build_url(["quickchart", "io"], f"/chart?width=750&height=370&backgroundColor=white&c={encoded}")
-
-
-# ==========================================
-# 8. CLEAN NEWSPAPER-STYLE HTML BUILDER (TOC COMPATIBLE)
-# ==========================================
-def _render_top_intro_panel_html(lang_code, is_default, summary_label, highlight_label, badge_title, lead_txt, high_list, hooks_list):
+    lbl = labels_map[lang_code]
     disp = "block" if is_default else "none"
     hid = "" if is_default else ' hidden="hidden"'
-    high_li = "".join(f"<li style='margin-bottom:8px; color:#1e293b; line-height:1.7;'>{html.escape(str(k))}</li>" for k in high_list if k)
-    hook_li = "".join(f"<li style='margin-bottom:8px; color:#1e293b; line-height:1.7;'>{html.escape(str(h))}</li>" for h in hooks_list if h)
 
-    return f"""
-    <div class="mm-lang-pane" data-lang="{lang_code}" lang="{lang_code}" style="display:{disp};"{hid}>
-      <p style="font-size: 16px; line-height: 1.85; color: #0f172a; background: #f8fafc; padding: 15px 18px; border-radius: 8px; border: 1px solid #e2e8f0; border-left: 4px solid #1d4ed8; margin-bottom: 18px;">
-        <strong>{html.escape(summary_label)}:</strong> {html.escape(str(lead_txt))}
-      </p>
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; border-left: 4px solid #0f766e; border-radius: 8px; padding: 15px 18px; margin-bottom: 18px;">
-        <h2 style="margin: 0 0 10px 0; font-size: 18px; color: #0f172a;">{html.escape(highlight_label)}</h2>
-        <ul style="margin: 0; padding-left: 20px; font-size: 15px;">{high_li}</ul>
-      </div>
-      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 15px 18px; margin-bottom: 20px;">
-        <div style="margin: 0 0 10px 0; font-size: 16.5px; font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px;">{html.escape(badge_title)}</div>
-        <ul style="margin: 0; padding-left: 20px; font-size: 14.5px;">{hook_li}</ul>
-      </div>
-    </div>
-    """
+    hi_li = "".join(f"<li style='margin-bottom:8px; line-height:1.7;'>{html.escape(str(x))}</li>" for x in (pack.get("highlights") or []))
 
+    q_cards = render_stock_cards_with_notes(top_5_q, pack.get("q_stock_notes") or [], start_num=1, is_bonus=False)
+    y_cards = render_stock_cards_with_notes(top_5_y, pack.get("y_stock_notes") or [], start_num=len(top_5_q) + 1, is_bonus=False)
+    nm_cards = render_stock_cards_with_notes(top_5_nm, pack.get("nm_stock_notes") or [], start_num=1, is_bonus=True)
 
-def _render_bottom_analysis_panel_html(lang_code, is_default, faq_label, sections_list, faqs_list):
-    disp = "block" if is_default else "none"
-    hid = "" if is_default else ' hidden="hidden"'
     sec_html = ""
-    for s in sections_list:
-        if s.get("body"):
+    for sec in (pack.get("sections") or []):
+        if sec.get("body"):
             sec_html += (
-                f"<h2 style='font-size:19px; color:#0f172a; margin:24px 0 10px 0; border-left:4px solid #1d4ed8; padding-left:10px; line-height:1.4;'>{html.escape(str(s.get('heading', '')))}</h2>"
-                f"<p style='color:#1e293b; font-size:15.5px; line-height:1.85; margin-bottom:14px;'>{html.escape(str(s.get('body', '')))}</p>"
+                f"<h2 style='font-size:19px; color:#0f172a; margin:26px 0 10px 0; border-left:4px solid #1d4ed8; padding-left:10px;'>{html.escape(str(sec.get('heading', '')))}</h2>"
+                f"<p style='font-size:15.5px; line-height:1.85; color:#1e293b; margin-bottom:14px;'>{html.escape(str(sec.get('body', '')))}</p>"
             )
 
     faq_html = ""
-    for f_item in faqs_list:
-        if f_item.get("q") and f_item.get("a"):
+    for fq in (pack.get("faqs") or []):
+        if fq.get("q") and fq.get("a"):
             faq_html += (
                 f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:13px 15px; margin-bottom:11px;'>"
-                f"<h3 style='margin:0 0 6px 0; font-size:15.5px; font-weight:700; color:#0f172a;'>Q: {html.escape(str(f_item['q']))}</h3>"
-                f"<p style='margin:0; color:#334155; font-size:14.5px; line-height:1.7;'>{html.escape(str(f_item['a']))}</p>"
+                f"<h3 style='margin:0 0 6px 0; font-size:15.5px; font-weight:700; color:#0f172a;'>Q: {html.escape(str(fq['q']))}</h3>"
+                f"<p style='margin:0; font-size:14.5px; line-height:1.7; color:#334155;'>{html.escape(str(fq['a']))}</p>"
                 f"</div>"
             )
 
+    q_chart_html = f'<div style="text-align:center; margin:12px 0 18px 0;"><img src="{q_chart}" alt="Top 5 Quarterly Profit Growth" width="750" height="370" loading="lazy" style="max-width:100%; height:auto; border-radius:8px; border:1px solid #e2e8f0;" /></div>' if q_chart else ""
+    y_chart_html = f'<div style="text-align:center; margin:12px 0 18px 0;"><img src="{y_chart}" alt="Top 5 Annual Profit Growth" width="750" height="370" loading="lazy" style="max-width:100%; height:auto; border-radius:8px; border:1px solid #e2e8f0;" /></div>' if y_chart else ""
+    nm_chart_html = f'<div style="text-align:center; margin:12px 0 18px 0;"><img src="{nm_chart}" alt="Low-Debt Stocks Below 52W High" width="750" height="370" loading="lazy" style="max-width:100%; height:auto; border-radius:8px; border:1px solid #e2e8f0;" /></div>' if nm_chart else ""
+
     return f"""
     <div class="mm-lang-pane" data-lang="{lang_code}" lang="{lang_code}" style="display:{disp};"{hid}>
+      <p style="font-size:16px; line-height:1.85; color:#0f172a; background:#f8fafc; padding:15px 18px; border-radius:8px; border:1px solid #e2e8f0; border-left:4px solid #1d4ed8; margin-bottom:18px;">
+        <strong>{html.escape(lbl['summary'])}:</strong> {html.escape(str(pack.get('lead', '')))}
+      </p>
+
+      <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #0f766e; border-radius:8px; padding:15px 18px; margin-bottom:20px;">
+        <h2 style="margin:0 0 10px 0; font-size:18px; color:#0f172a;">{html.escape(lbl['highlights'])}</h2>
+        <ul style="margin:0; padding-left:20px; font-size:15px; color:#1e293b;">{hi_li}</ul>
+      </div>
+
+      {snapshot_html}
+
+      <h2 style="font-size:19px; color:#0f172a; margin:26px 0 12px 0; background:#f8fafc; padding:10px 14px; border-left:4px solid #1d4ed8; border-radius:6px;">
+        {html.escape(lbl['part1'])}
+      </h2>
+      {q_chart_html}
+      {q_cards}
+
+      <h2 style="font-size:19px; color:#0f172a; margin:28px 0 12px 0; background:#f8fafc; padding:10px 14px; border-left:4px solid #0f766e; border-radius:6px;">
+        {html.escape(lbl['part2'])}
+      </h2>
+      {y_chart_html}
+      {y_cards}
+
+      <h2 style="font-size:19px; color:#0f172a; margin:28px 0 12px 0; background:#f8fafc; padding:10px 14px; border-left:4px solid #d97706; border-radius:6px;">
+        {html.escape(lbl['part3'])}
+      </h2>
+      {nm_chart_html}
+      {nm_cards}
+
       {sec_html}
-      <div style="margin: 24px 0;">
-        <h2 style="font-size: 19px; color: #0f172a; margin-bottom: 12px; border-left:4px solid #0f766e; padding-left:10px;">{html.escape(faq_label)}</h2>
+
+      <div style="margin:24px 0;">
+        <h2 style="font-size:19px; color:#0f172a; margin-bottom:12px; border-left:4px solid #0f766e; padding-left:10px;">{html.escape(lbl['faq'])}</h2>
         {faq_html}
       </div>
     </div>
     """
 
 
-def build_overview_stocks_table(heading, stocks_list, chart_url):
-    if not stocks_list:
-        return ""
-    rows = ""
-    for idx, s in enumerate(stocks_list, 1):
-        esc_n = html.escape(s["name"])
-        esc_cap = html.escape(s["cap_label"])
-        q_g = fmt_pct(s["q_np_growth"])
-        y_g = fmt_pct(s["y_np_growth"])
-        rows += f"""
-        <tr style="border-bottom:1px solid #e2e8f0;">
-          <td style="padding:9px 6px; font-weight:700; color:#0f172a; text-align:left; white-space:nowrap;">{idx}. {esc_n} <span style="font-size:11.5px; color:#64748b;">({esc_cap})</span></td>
-          <td style="padding:9px 6px; text-align:right; font-weight:600; white-space:nowrap;">₹{s['price']}</td>
-          <td style="padding:9px 6px; text-align:right; white-space:nowrap;">₹{s['mkt_cap']} Cr</td>
-          <td style="padding:9px 6px; text-align:right; color:#0f766e; font-weight:700; white-space:nowrap;">{q_g}</td>
-          <td style="padding:9px 6px; text-align:right; color:#1d4ed8; font-weight:600; white-space:nowrap;">{y_g}</td>
-          <td style="padding:9px 6px; text-align:right; white-space:nowrap;">{s['roe']}%</td>
-          <td style="padding:9px 6px; text-align:right; font-weight:600; white-space:nowrap;">{s['de_ratio']}</td>
-          <td style="padding:9px 6px; text-align:right; white-space:nowrap;">{s['pe']}</td>
-        </tr>
-        """
-    esc_h = html.escape(heading)
-    chart_part = ""
-    if chart_url:
-        chart_part = f'<div style="text-align:center; margin:12px 0 16px 0;"><img src="{chart_url}" alt="{esc_h}" width="750" height="370" loading="lazy" style="max-width:100%; height:auto; border-radius:8px; border:1px solid #e2e8f0;" /></div>'
-
-    return f"""
-    <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:16px; margin-bottom:24px;">
-      <h2 style="margin:0 0 12px 0; font-size:18px; color:#0f172a; border-left:4px solid #0f766e; padding-left:10px;">{esc_h}</h2>
-      {chart_part}
-      <div style="width:100%; overflow-x:auto;">
-        <table style="width:100%; border-collapse:collapse; font-size:12.8px;">
-          <thead>
-            <tr style="background:#f8fafc; border-bottom:2px solid #cbd5e1; color:#0f172a;">
-              <th style="padding:8px 6px; text-align:left; white-space:nowrap;">Company</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">CMP</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">Mkt Cap</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">Q-PAT YoY</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">Yr PAT</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">ROE</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">D/E</th>
-              <th style="padding:8px 6px; text-align:right; white-space:nowrap;">P/E</th>
-            </tr>
-          </thead>
-          <tbody>{rows}</tbody>
-        </table>
-      </div>
-    </div>
-    """
-
-
-def build_single_stock_fundamentals_table(s, chart_url):
-    esc_n = html.escape(s["name"])
-    esc_sec = html.escape(s["sector"])
-    esc_cap = html.escape(s["cap_label"])
-    ind_pe_str = str(s["ind_pe"]) if s["ind_pe"] > 0 else "N/A"
-    prom_str = f"{s['promoter_holding']}%" if s["promoter_holding"] > 0 else "N/A"
-    q_rev_g = fmt_pct(s["q_rev_growth"])
-    q_eb_g = fmt_pct(s["q_ebitda_growth"])
-    q_np_g = fmt_pct(s["q_np_growth"])
-    y_np_g = fmt_pct(s["y_np_growth"])
-
-    chart_part = ""
-    if chart_url:
-        chart_part = f"""
-        <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:14px; margin-bottom:22px; text-align:center;">
-          <h3 style="margin:0 0 10px 0; font-size:16.5px; color:#0f172a;">{esc_n} Growth &amp; Profitability Snapshot</h3>
-          <img src="{chart_url}" alt="{esc_n} Financial Growth Chart" width="750" height="370" loading="lazy" style="max-width:100%; height:auto; border-radius:8px;" />
-        </div>
-        """
-
-    return f"""
-    <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:16px; margin-bottom:22px;">
-      <h2 style="margin:0 0 12px 0; font-size:18px; color:#0f172a; border-left:4px solid #0f766e; padding-left:10px;">{esc_n} Key Financial Ratios &amp; Earnings Summary</h2>
-      <div style="width:100%; overflow-x:auto;">
-        <table style="width:100%; border-collapse:collapse; font-size:13.5px;">
-          <tbody>
-            <tr style="border-bottom:1px solid #e2e8f0;"><td style="padding:8px 6px; color:#64748b;">Current Price (CMP)</td><td style="padding:8px 6px; text-align:right; font-weight:700; color:#0f172a;">₹{s['price']}</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Market Cap</td><td style="padding:8px 6px; text-align:right; font-weight:600;">₹{s['mkt_cap']} Cr ({esc_cap})</td></tr>
-            <tr style="border-bottom:1px solid #e2e8f0; background:#f8fafc;"><td style="padding:8px 6px; color:#64748b;">52W High / Low</td><td style="padding:8px 6px; text-align:right; font-weight:600;">₹{s['high_52w']} / ₹{s['low_52w']}</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Below 52W High</td><td style="padding:8px 6px; text-align:right; font-weight:600;">{s['pct_below_high']}%</td></tr>
-            <tr style="border-bottom:1px solid #e2e8f0;"><td style="padding:8px 6px; color:#64748b;">Stock P/E / Industry P/E</td><td style="padding:8px 6px; text-align:right; font-weight:600;">{s['pe']} / {ind_pe_str}</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">ROE / ROCE</td><td style="padding:8px 6px; text-align:right; font-weight:700; color:#0f766e;">{s['roe']}% / {s['roce']}%</td></tr>
-            <tr style="border-bottom:1px solid #e2e8f0; background:#f8fafc;"><td style="padding:8px 6px; color:#64748b;">Debt-to-Equity</td><td style="padding:8px 6px; text-align:right; font-weight:700; color:#0f766e;">{s['de_ratio']}</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Promoter Holding</td><td style="padding:8px 6px; text-align:right; font-weight:600;">{prom_str}</td></tr>
-            <tr style="border-bottom:1px solid #e2e8f0;"><td style="padding:8px 6px; color:#64748b;">Qtr Revenue (YoY)</td><td style="padding:8px 6px; text-align:right; font-weight:600;">₹{s['q_rev_curr']} Cr ({q_rev_g})</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Qtr EBITDA (YoY)</td><td style="padding:8px 6px; text-align:right; font-weight:600;">₹{s['q_ebitda_curr']} Cr ({q_eb_g})</td></tr>
-            <tr style="border-bottom:1px solid #e2e8f0; background:#f8fafc;"><td style="padding:8px 6px; color:#64748b;">Qtr Net Profit (YoY)</td><td style="padding:8px 6px; text-align:right; font-weight:700; color:#0f766e;">₹{s['q_np_curr']} Cr ({q_np_g})</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Annual Profit Growth</td><td style="padding:8px 6px; text-align:right; font-weight:700; color:#1d4ed8;">{y_np_g}</td></tr>
-            <tr><td style="padding:8px 6px; color:#64748b;">EPS / Book Value</td><td style="padding:8px 6px; text-align:right; font-weight:600;">₹{s['eps']} / ₹{s['book_value']} ({s['pb']}x)</td><td style="padding:8px 6px; color:#64748b; border-left:1px solid #e2e8f0;">Sector</td><td style="padding:8px 6px; text-align:right; font-weight:600;">{esc_sec}</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    {chart_part}
-    """
-
-
-def build_complete_article_html(verified_data, middle_data_html, thumb_url, related_posts, topic_label):
+def build_complete_single_article_html(verified_data, top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, thumb_url, related_posts):
     ist_now = get_ist_now()
     iso_date = ist_now.strftime("%Y-%m-%dT%H:%M:%S+05:30")
     display_time = ist_now.strftime("%B %d, %Y, %I:%M %p IST")
@@ -1364,16 +1403,31 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
     meta_desc = verified_data.get("meta_description") or (verified_data["lang_packs"]["en"].get("lead", ""))[:152]
     uid = hashlib.md5(f"{post_title}|{iso_date}".encode("utf-8")).hexdigest()[:8]
 
+    # હોરિઝોન્ટલ સ્નેપશોટ કાર્ડ્સ (ટોપ 10 શેર્સની ઝડપી ઝલક)
+    slides = ""
+    for idx, s in enumerate(top_5_q + top_5_y, 1):
+        tag_lbl = "QUARTERLY" if idx <= len(top_5_q) else "ANNUAL"
+        slides += f"""
+        <div style="min-width:225px; background:#0f172a; color:#ffffff; border-radius:10px; padding:14px; scroll-snap-align:start; border-top:3px solid #facc15;">
+          <div style="font-size:11px; color:#facc15; font-weight:700; letter-spacing:0.4px;">#{idx} • {tag_lbl} • {html.escape(s['cap_label']).upper()}</div>
+          <div style="margin:6px 0 8px 0; font-size:15.5px; font-weight:800; color:#ffffff;">{html.escape(s['name'])}</div>
+          <div style="font-size:13px; color:#cbd5e1; line-height:1.6;">
+            CMP: <strong style="color:#ffffff;">₹{s['price']}</strong> | Mkt Cap: ₹{s['mkt_cap']} Cr<br/>
+            Q-PAT: <strong style="color:#4ade80;">{fmt_pct(s['q_np_growth'])}</strong> | ROE: {s['roe']}%<br/>
+            Debt/Equity: <strong style="color:#38bdf8;">{s['de_ratio']}</strong> | P/E: {s['pe']}
+          </div>
+        </div>
+        """
+    snapshot_html = f"""
+    <div style="display:flex; gap:12px; overflow-x:auto; padding:6px 2px 16px 2px; margin-bottom:10px; scroll-snap-type:x mandatory;">
+      {slides}
+    </div>
+    """
+
     lp = verified_data["lang_packs"]
-    gu_p, hi_p, en_p = lp["gu"], lp["hi"], lp["en"]
-
-    top_gu = _render_top_intro_panel_html("gu", True, "મુખ્ય સારાંશ", "રોકાણકારો માટે મહત્વના ફંડામેન્ટલ મુદ્દા", f"{topic_label} એક નજરમાં", gu_p["lead"], gu_p["highlights"], gu_p["hooks"])
-    top_hi = _render_top_intro_panel_html("hi", False, "मुख्य सारांश", "निवेशकों के लिए प्रमुख फंडामेंटल बिंदु", f"{topic_label} एक नज़र में", hi_p["lead"], hi_p["highlights"], hi_p["hooks"])
-    top_en = _render_top_intro_panel_html("en", False, "Executive Summary", "Key Fundamental Highlights", f"{topic_label} at a Glance", en_p["lead"], en_p["highlights"], en_p["hooks"])
-
-    bot_gu = _render_bottom_analysis_panel_html("gu", True, f"{topic_label} વિશે વારંવાર પૂછાતા પ્રશ્નો (FAQs)", gu_p["sections"], gu_p["faqs"])
-    bot_hi = _render_bottom_analysis_panel_html("hi", False, f"{topic_label} से जुड़े मुख्य प्रश्न (FAQs)", hi_p["sections"], hi_p["faqs"])
-    bot_en = _render_bottom_analysis_panel_html("en", False, f"Frequently Asked Questions ({topic_label})", en_p["sections"], en_p["faqs"])
+    pane_gu = render_language_mega_pane("gu", True, lp["gu"], top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, snapshot_html)
+    pane_hi = render_language_mega_pane("hi", False, lp["hi"], top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, snapshot_html)
+    pane_en = render_language_mega_pane("en", False, lp["en"], top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, snapshot_html)
 
     hero_img = thumb_url or SITE_LOGO_URL
     esc_title_attr = html.escape(post_title, quote=True)
@@ -1388,7 +1442,7 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
       <strong>Also Read on Market Munafa</strong>
       <ul style="margin:8px 0 0 0; padding-left:20px; line-height:1.75;">
         {rel_li}
-        <li style="margin-bottom:6px;"><a href="{BLOG_BASE_URL}/search/label/DEBT%20FREE%2010%20STOCKS" style="color:#1d4ed8; font-weight:600; text-decoration:none;">Debt-Free &amp; Low-Debt Stocks in India</a></li>
+        <li style="margin-bottom:6px;"><a href="{BLOG_BASE_URL}/search/label/DEBT%20FREE%2010%20STOCKS" style="color:#1d4ed8; font-weight:600; text-decoration:none;">Debt-Free &amp; Low-Debt 10 Stocks in India</a></li>
         <li><a href="{BLOG_BASE_URL}/search/label/STOCKS%20RESULT" style="color:#1d4ed8; font-weight:600; text-decoration:none;">Latest Quarterly Stocks Results &amp; Analysis</a></li>
       </ul>
     </div>
@@ -1396,7 +1450,7 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
 
     faq_schema_list = [
         {"@type": "Question", "name": clean_md(f["q"]), "acceptedAnswer": {"@type": "Answer", "text": clean_md(f["a"])}}
-        for f in (en_p.get("faqs") or [])
+        for f in (lp["en"].get("faqs") or [])
     ]
     schema_json = json.dumps(
         [
@@ -1423,7 +1477,7 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
     )
 
     full_html = f"""
-    <article id="mm-post-{uid}" style="font-family: 'Noto Sans Gujarati', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 820px; margin: 0 auto; color: #1e293b; line-height: 1.8; box-sizing: border-box;">
+    <article id="mm-post-{uid}" style="font-family: 'Noto Sans Gujarati', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 840px; margin: 0 auto; color: #1e293b; line-height: 1.8; box-sizing: border-box;">
       <style>
         #mm-post-{uid} .mm-langbar {{
           display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
@@ -1449,28 +1503,22 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
       </div>
 
       <div class="mm-langbar">
-        <button type="button" class="mm-lbtn active" onclick="mmSwitchDfLang('{uid}','gu',this)">ગુજરાતી</button>
-        <button type="button" class="mm-lbtn" onclick="mmSwitchDfLang('{uid}','hi',this)">हिन्दी</button>
-        <button type="button" class="mm-lbtn" onclick="mmSwitchDfLang('{uid}','en',this)">English</button>
+        <button type="button" class="mm-lbtn active" onclick="mmSwitchTop10Lang('{uid}','gu',this)">ગુજરાતી</button>
+        <button type="button" class="mm-lbtn" onclick="mmSwitchTop10Lang('{uid}','hi',this)">हिन्दी</button>
+        <button type="button" class="mm-lbtn" onclick="mmSwitchTop10Lang('{uid}','en',this)">English</button>
       </div>
-
-      {top_gu}
-      {top_hi}
-      {top_en}
 
       <!--more-->
 
-      {middle_data_html}
-
-      {bot_gu}
-      {bot_hi}
-      {bot_en}
+      {pane_gu}
+      {pane_hi}
+      {pane_en}
 
       {internal_links}
 
       <script type="application/ld+json">{schema_json}</script>
       <script>
-        function mmSwitchDfLang(uid, code, btn) {{
+        function mmSwitchTop10Lang(uid, code, btn) {{
           var root = document.getElementById("mm-post-" + uid);
           if (!root) return;
           root.querySelectorAll(".mm-lang-pane").forEach(function(sec) {{
@@ -1485,7 +1533,7 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
 
       <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 22px 0;" />
       <p style="font-size: 12.5px; color: #64748b; line-height: 1.65;">
-        <strong>Disclaimer:</strong> This independent fundamental research report on Market Munafa is prepared using publicly available corporate financial data strictly for educational and informational purposes. We are not SEBI-registered investment advisors; please consult a certified financial planner before making any investment decision.
+        <strong>Disclaimer:</strong> This independent equity research compilation on Market Munafa is prepared strictly from publicly disclosed financial results and balance sheet ratios for educational and informational purposes only. It is not investment advice; please consult a SEBI-registered financial advisor before investing.
       </p>
     </article>
     """
@@ -1493,7 +1541,7 @@ def build_complete_article_html(verified_data, middle_data_html, thumb_url, rela
 
 
 # ==========================================
-# 9. BLOGGER PUBLISHER (DEDUP + SAFE QUOTA)
+# 9. BLOGGER PUBLISHER (UNIQUE TITLE PROTECTION)
 # ==========================================
 def get_blogger_access_token():
     if not all([CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN]):
@@ -1513,7 +1561,7 @@ def get_blogger_access_token():
     return res.json()["access_token"]
 
 
-def fetch_recent_blog_posts(access_token, max_results=50):
+def fetch_recent_blog_posts(access_token, max_results=40):
     try:
         url = build_url(
             ["www", "googleapis", "com"],
@@ -1536,20 +1584,32 @@ def fetch_recent_blog_posts(access_token, max_results=50):
     return []
 
 
-def is_duplicate_on_blog(proposed_title, stock_name, recent_posts):
-    new_norm = " ".join(re.findall(r"[a-z0-9]+", proposed_title.lower()))
-    stock_words = [w for w in re.findall(r"[a-z0-9]+", stock_name.lower()) if len(w) > 2][:2]
-    for rp in recent_posts:
-        old_norm = " ".join(re.findall(r"[a-z0-9]+", rp["title"].lower()))
-        if old_norm and difflib.SequenceMatcher(None, new_norm, old_norm).ratio() >= 0.62:
-            return True
-        if stock_words and all(w in old_norm for w in stock_words):
-            return True
-    return False
+def ensure_unique_title(proposed_title, recent_posts, stock_names, date_only_str):
+    existing_norms = [" ".join(re.findall(r"[a-z0-9]+", p["title"].lower())) for p in recent_posts]
+
+    def _is_sim(cand):
+        cn = " ".join(re.findall(r"[a-z0-9]+", cand.lower()))
+        return any(en and difflib.SequenceMatcher(None, cn, en).ratio() >= 0.68 for en in existing_norms)
+
+    if not _is_sim(proposed_title):
+        return proposed_title
+
+    s1 = stock_names[0] if len(stock_names) > 0 else "Low-Debt Leaders"
+    s2 = stock_names[1] if len(stock_names) > 1 else "High ROE Stocks"
+    s3 = stock_names[2] if len(stock_names) > 2 else "Strong Earnings Picks"
+    candidates = [
+        f"Top 10 Low-Debt Profit Growth Stocks ({date_only_str}): {s1}, {s2} & {s3}",
+        f"{s1}, {s2} Lead Debt-Free Quarterly & Annual Result Screen ({date_only_str})",
+        f"High ROE & Low-Debt Fundamental Stocks Watchlist ({date_only_str}): {s1}, {s3}",
+    ]
+    for cand in candidates:
+        if not _is_sim(cand):
+            return cand[:105]
+    return f"{proposed_title[:85]} ({get_ist_now().strftime('%d %b')})"
 
 
 def publish_to_blogger(access_token, title, html_content, labels, meta_desc):
-    clean_labels = [lb for lb in labels if lb in APPROVED_LABELS][:3] or ["DEBT FREE 10 STOCKS", "TOP 10 STOCKS"]
+    clean_labels = [lb for lb in labels if lb in APPROVED_LABELS][:3] or ["TOP 10 STOCKS", "DEBT FREE 10 STOCKS", "STOCKS RESULT"]
     clean_meta = re.sub(r"\s+", " ", html.unescape(meta_desc or "")).strip()
     if len(clean_meta) > 152:
         clean_meta = clean_meta[:149].rsplit(" ", 1)[0] + "..."
@@ -1562,173 +1622,78 @@ def publish_to_blogger(access_token, title, html_content, labels, meta_desc):
         "labels": clean_labels,
         "customMetaData": clean_meta,
     }
-
-    for attempt in range(2):
+    res = requests.post(api_url, json=post_data, headers=headers, timeout=30)
+    if res.status_code == 400 and "customMetaData" in res.text:
+        post_data.pop("customMetaData", None)
         res = requests.post(api_url, json=post_data, headers=headers, timeout=30)
-        if res.status_code == 400 and "customMetaData" in res.text:
-            post_data.pop("customMetaData", None)
-            res = requests.post(api_url, json=post_data, headers=headers, timeout=30)
-        if res.status_code == 429:
-            if attempt == 0:
-                time.sleep(25)
-                continue
-            print("⚠️ Blogger Daily Post Limit (429) reached.")
-            return None
-        if res.status_code in (200, 201):
-            return res.json().get("url", "")
-        print(f"❌ Blogger Post Error ({res.status_code}): {res.text[:200]}")
-        return ""
+
+    if res.status_code in (200, 201):
+        return res.json().get("url", "")
+    print(f"❌ Blogger Post Error ({res.status_code}): {res.text[:200]}")
     return ""
 
 
 # ==========================================
-# 10. MAIN EXECUTION (UP TO 10 VERIFIED 200/200 POSTS)
+# 10. MAIN EXECUTION (1 COMPLETE 200/200 MEGA ARTICLE)
 # ==========================================
 def main():
     init_db()
     ist_now = get_ist_now()
     date_only_str = ist_now.strftime("%d %b %Y")
-    today_key = ist_now.strftime("%Y-%m-%d")
+    today_key = f"{ist_now.strftime('%Y-%m-%d')}|top10_debtfree_single_article"
+
+    if is_posted_today(today_key):
+        print(f"⏭️ આજનો ({date_only_str}) Top 10 Debt-Free આર્ટિકલ પહેલેથી પબ્લિશ થઈ ચૂક્યો છે — ડુપ્લીકેટ ટાળવા સ્કિપ કર્યું.")
+        return
 
     access_token = get_blogger_access_token()
-    recent_posts = fetch_recent_blog_posts(access_token, max_results=50)
+    recent_posts = fetch_recent_blog_posts(access_token, max_results=40)
 
     print("🔍 1. ₹500 Cr+ હાઈ-ક્વોલિટી Debt-Free & Low-Debt સ્ટોક્સનું લાઈવ સ્કેનિંગ શરૂ...")
-    all_scanned, top_5_q, top_5_y, top_5_nm = scan_best_stocks()
+    top_5_q, top_5_y, top_5_nm = scan_best_stocks()
 
     if not top_5_q and not top_5_y:
         print("⚠️ હાલ કડક ફિલ્ટર મુજબના શેર્સ મળ્યા નથી.")
         return
 
-    published_count = 0
+    print(f"✅ {len(top_5_q)} Quarterly, {len(top_5_y)} Annual, અને {len(top_5_nm)} Bonus શેર્સ મળ્યા. કડક 200/200 વેરિફિકેશન શરૂ...")
+    verified = generate_and_verify_200_mega_article(top_5_q, top_5_y, top_5_nm, date_only_str)
+    if not verified:
+        print("🚫 200/200 સ્કોર પાસ ન થવાથી આર્ટિકલ પબ્લિશ કર્યો નથી.")
+        return
 
-    # ---------------------------------------------------------
-    # POST 1: TOP 10 DEBT-FREE & LOW-DEBT BEST RESULT OVERVIEW
-    # ---------------------------------------------------------
-    overview_key = f"{today_key}|top10_debtfree_overview"
-    if (
-        published_count < MAX_POSTS_PER_RUN
-        and not is_recently_posted_in_db(overview_key, days_cooldown=1)
-        and not is_duplicate_on_blog(f"Top 10 Debt-Free Low-Debt Stocks {date_only_str}", "Debt-Free Low-Debt", recent_posts)
-    ):
-        print("\n📌 Preparing Post #1: Top 10 Debt-Free & Low-Debt Stocks Overview...")
-        overview_ctx = {
-            "report_type": "Top 10 Debt-Free & Low-Debt Best Result Stocks Overview",
-            "date": date_only_str,
-            "top_5_quarterly_stars": [
-                {"name": s["name"], "cap": s["cap_label"], "cmp": s["price"], "mkt_cap_cr": s["mkt_cap"], "q_pat_growth_pct": s["q_np_growth"], "roe_pct": s["roe"], "de_ratio": s["de_ratio"], "pe": s["pe"]}
-                for s in top_5_q
-            ],
-            "top_5_annual_stars": [
-                {"name": s["name"], "cap": s["cap_label"], "cmp": s["price"], "mkt_cap_cr": s["mkt_cap"], "y_pat_growth_pct": s["y_np_growth"], "roe_pct": s["roe"], "de_ratio": s["de_ratio"], "pe": s["pe"]}
-                for s in top_5_y
-            ],
-            "bonus_below_52w_high": [
-                {"name": s["name"], "cmp": s["price"], "high_52w": s["high_52w"], "pct_below_high": s["pct_below_high"], "de_ratio": s["de_ratio"], "roe_pct": s["roe"]}
-                for s in top_5_nm
-            ],
-        }
+    all_names = [s["name"] for s in (top_5_q + top_5_y)]
+    final_title = ensure_unique_title(verified["seo_title"], recent_posts, all_names, date_only_str)
+    verified["seo_title"] = final_title
 
-        verified = generate_and_verify_200_of_200("Top 10 Debt-Free Stocks", overview_ctx, date_only_str)
-        if verified:
-            slug_id = hashlib.md5(overview_key.encode()).hexdigest()[:10]
-            lead_names = " | ".join(s["name"][:12] for s in (top_5_q[:2] + top_5_y[:1]))
-            thumb_url = create_and_push_unique_thumbnail(
-                main_label="TOP 10 DEBT-FREE",
-                thumb_headline=verified.get("thumb_headline", "BEST QUARTERLY & ANNUAL STOCKS"),
-                badge_text="VERIFIED EQUITY SCREEN",
-                sub_info=f"FEATURING: {lead_names}",
-                slug_id=slug_id,
-                theme_index=published_count,
-            )
+    print("🎨 2. અલગ સ્ટુડિયો થીમ સાથે ઓટો-થમ્બનેલ અને 3 બાર-ચાર્ટ બની રહ્યા છે...")
+    theme_idx = get_total_posted_count()
+    slug_id = hashlib.md5(f"{today_key}|{final_title}".encode()).hexdigest()[:10]
+    lead_names = " | ".join(s["name"][:12] for s in (top_5_q[:2] + top_5_y[:1]))
 
-            q_chart = generate_quickchart_bar_url(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "Quarterly Growth (%)", "#1d4ed8")
-            y_chart = generate_quickchart_bar_url(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "Annual Growth (%)", "#0f766e")
-            nm_chart = generate_quickchart_bar_url(top_5_nm, "Bonus 5 Low-Debt Stocks: Below 52W High (%)", "pct_below_high", "Below 52W High (%)", "#d97706")
+    thumb_url = create_and_push_unique_thumbnail(
+        main_label="TOP 10 DEBT-FREE",
+        thumb_headline=verified.get("thumb_headline", "BEST QUARTERLY & ANNUAL STOCKS"),
+        badge_text="200/200 VERIFIED SCREEN",
+        sub_info=f"FEATURING: {lead_names}",
+        slug_id=slug_id,
+        theme_index=theme_idx,
+    )
 
-            middle_html = (
-                build_overview_stocks_table("Part 1: Top 5 Quarterly Best Result Stocks (Low Debt)", top_5_q, q_chart)
-                + build_overview_stocks_table("Part 2: Top 5 Annual Profit Growth Leaders", top_5_y, y_chart)
-                + build_overview_stocks_table("Part 3: Bonus 5 Low-Debt Stocks Trading Below 52-Week High", top_5_nm, nm_chart)
-            )
+    q_chart = generate_quickchart_bar_url(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "Quarterly Growth (%)", "#1d4ed8")
+    y_chart = generate_quickchart_bar_url(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "Annual Growth (%)", "#0f766e")
+    nm_chart = generate_quickchart_bar_url(top_5_nm, "Bonus 5 Low-Debt Stocks: Below 52W High (%)", "pct_below_high", "Below 52W High (%)", "#d97706")
 
-            full_html, meta_desc = build_complete_article_html(
-                verified, middle_html, thumb_url, recent_posts, "Top 10 Debt-Free Stocks"
-            )
-            labels = ["TOP 10 STOCKS", "DEBT FREE 10 STOCKS", "STOCKS RESULT"]
-            blog_url = publish_to_blogger(access_token, verified["seo_title"], full_html, labels, meta_desc)
-            if blog_url is None:
-                return
-            if blog_url:
-                save_in_db(overview_key, "TOP10_OVERVIEW", verified["seo_title"], blog_url)
-                recent_posts.insert(0, {"title": verified["seo_title"], "url": blog_url, "labels": labels, "published": ist_now.isoformat()})
-                published_count += 1
-                print(f"✅ Published Post #{published_count}/{MAX_POSTS_PER_RUN} (200/200 Verified): {blog_url}")
-                time.sleep(8)
+    full_html, meta_desc = build_complete_single_article_html(
+        verified, top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, thumb_url, recent_posts
+    )
 
-    # ---------------------------------------------------------
-    # POSTS 2 TO 10: INDIVIDUAL DEEP-DIVE FUNDAMENTAL REPORTS
-    # ---------------------------------------------------------
-    stock_queue = []
-    seen_q_names = set()
-    for s in (top_5_q + top_5_y + top_5_nm + all_scanned):
-        if s["name"] not in seen_q_names:
-            seen_q_names.add(s["name"])
-            stock_queue.append(s)
-
-    for s in stock_queue:
-        if published_count >= MAX_POSTS_PER_RUN:
-            print(f"ℹ️ Reached MAX_POSTS_PER_RUN ({MAX_POSTS_PER_RUN}). Stopping cleanly.")
-            break
-
-        comp_name = s["name"]
-        clean_slug = re.sub(r"[^a-z0-9]", "", comp_name.lower())
-        s_key = f"{today_key}|stock|{clean_slug}"
-
-        if is_recently_posted_in_db(s_key, stock_name=comp_name, days_cooldown=14):
-            print(f"⏭️ Skipping recently covered stock (cooldown DB): {comp_name}")
-            continue
-        if is_duplicate_on_blog(f"{comp_name} Fundamental Analysis", comp_name, recent_posts):
-            print(f"⏭️ Skipping already live on Blogger: {comp_name}")
-            save_in_db(s_key, comp_name, f"{comp_name} existing", "")
-            continue
-
-        print(f"\n📌 Processing Stock #{published_count + 1}/{MAX_POSTS_PER_RUN}: {comp_name} (Mkt Cap: ₹{s['mkt_cap']} Cr | D/E: {s['de_ratio']} | ROE: {s['roe']}%)")
-        verified = generate_and_verify_200_of_200(comp_name, s, date_only_str)
-        if not verified:
-            continue
-
-        slug_id = hashlib.md5(s_key.encode()).hexdigest()[:10]
-        badge_lbl = "DEBT-FREE STOCK" if s["de_ratio"] <= 0.10 else f"LOW DEBT | {s['cap_label']}"
-        sub_line = f"CMP ₹{s['price']} | ROE {s['roe']}% | D/E {s['de_ratio']} | P/E {s['pe']}"
-
-        thumb_url = create_and_push_unique_thumbnail(
-            main_label=comp_name,
-            thumb_headline=verified.get("thumb_headline", f"Q-PAT {fmt_pct(s['q_np_growth'])} | ROE {s['roe']}%"),
-            badge_text=badge_lbl,
-            sub_info=sub_line,
-            slug_id=slug_id,
-            theme_index=published_count,
-        )
-        stock_chart = generate_single_stock_chart(s)
-        middle_html = build_single_stock_fundamentals_table(s, stock_chart)
-
-        full_html, meta_desc = build_complete_article_html(
-            verified, middle_html, thumb_url, recent_posts, comp_name
-        )
-
-        labels = ["DEBT FREE 10 STOCKS", "STOCKS RESULT", "TOP 10 STOCKS"]
-        blog_url = publish_to_blogger(access_token, verified["seo_title"], full_html, labels, meta_desc)
-        if blog_url is None:
-            break
-        if blog_url:
-            save_in_db(s_key, comp_name, verified["seo_title"], blog_url)
-            recent_posts.insert(0, {"title": verified["seo_title"], "url": blog_url, "labels": labels, "published": ist_now.isoformat()})
-            published_count += 1
-            print(f"✅ Published Post #{published_count}/{MAX_POSTS_PER_RUN} (200/200 Verified): {blog_url}")
-            time.sleep(10)
-
-    print(f"\n🎉 Done! Total 200/200 verified posts published in this run: {published_count}")
+    print("🚀 3. Blogger પર એક જ સંપૂર્ણ 3-ભાષાની પોસ્ટ પબ્લિશ થઈ રહી છે...")
+    labels = ["TOP 10 STOCKS", "DEBT FREE 10 STOCKS", "STOCKS RESULT"]
+    blog_url = publish_to_blogger(access_token, final_title, full_html, labels, meta_desc)
+    if blog_url:
+        save_posted_record(today_key, final_title, blog_url)
+        print(f"✅ Published 1 Complete 200/200 Verified Article: {blog_url}")
 
 
 if __name__ == "__main__":
