@@ -2,8 +2,8 @@ name: MarketMunafa Debt-Free Fundamental Bot
 
 on:
   schedule:
-    # દરરોજ સવારે 9:30 અને સાંજે 7:30 IST (UTC 04:00 અને 14:00)
-    - cron: "0 4,14 * * *"
+    # દરરોજ સવારે 9:30 IST (UTC 04:00)
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -37,14 +37,11 @@ jobs:
 
       - name: Run MarketMunafa 10 Stocks Bot
         env:
-          BLOG_ID: ${{ secrets.BLOG_ID }}
-          BLOG_BASE_URL: "https://marketmunafa.blogspot.com"
-          CLIENT_ID: ${{ secrets.CLIENT_ID }}
-          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
-          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          WEB_GH_TOKEN: ${{ secrets.WEB_GH_TOKEN }}
+          WEB_REPO: "sr9429743686/marketmunafa-web"
+          WEB_BRANCH: "main"
+          SITE_BASE_URL: "https://marketmunafa-web.sr9429743686.workers.dev"
+          BLOG_BASE_URL: "https://marketmunafa-web.sr9429743686.workers.dev"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
@@ -53,31 +50,24 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
           GITHUB_BRANCH: "main"
           DEBTFREE_DB_PATH: "debtfree_seen.sqlite3"
-          MAX_POSTS_PER_RUN: "10"
         run: |
           if [ -f "marketmunafa_10stocks.py" ]; then
             python marketmunafa_10stocks.py
           elif [ -f "Marketmunafa_10stocks.py" ]; then
             python Marketmunafa_10stocks.py
           else
-            ls -la
-            PY_FILE=$(find . -maxdepth 1 -iname "*.py" | head -n 1)
-            if [ -z "$PY_FILE" ]; then
-              echo "No .py file found in repository root!"
-              exit 1
-            fi
-            echo "Running detected file: $PY_FILE"
+            PY_FILE=$(find . -maxdepth 1 -iname "*10stocks*.py" | head -n 1)
             python "$PY_FILE"
           fi
 
-      - name: Save Seen DB & Thumbnails
+      - name: Save Seen DB
         if: always()
         run: |
           git config --local user.name "MarketMunafa Bot"
           git config --local user.email "action@github.com"
-          git add debtfree_seen.sqlite3 thumbnails/ 2>/dev/null || true
+          git add debtfree_seen.sqlite3 2>/dev/null || true
           if ! git diff --cached --quiet; then
-            git commit -m "Update debtfree seen DB and thumbnails"
+            git commit -m "Update debtfree seen DB"
             git pull --rebase origin main || true
             git push origin main
           fi
