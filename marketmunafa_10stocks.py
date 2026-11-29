@@ -1634,6 +1634,36 @@ def publish_to_blogger(access_token, title, html_content, labels, meta_desc):
 
 
 # ==========================================
+# 9. WEBSITE PUBLISHER (CLOUDFLARE + GITHUB)
+# ==========================================
+from web_publisher import fetch_existing_posts, publish_to_website
+
+
+def ensure_unique_title(proposed_title, recent_posts, stock_names, date_only_str):
+    existing_norms = [" ".join(re.findall(r"[a-z0-9]+", p.get("title", "").lower())) for p in recent_posts]
+
+    def _is_sim(cand):
+        cn = " ".join(re.findall(r"[a-z0-9]+", cand.lower()))
+        return any(en and difflib.SequenceMatcher(None, cn, en).ratio() >= 0.68 for en in existing_norms)
+
+    if not _is_sim(proposed_title):
+        return proposed_title
+
+    s1 = stock_names[0] if len(stock_names) > 0 else "Low-Debt Leaders"
+    s2 = stock_names[1] if len(stock_names) > 1 else "High ROE Stocks"
+    s3 = stock_names[2] if len(stock_names) > 2 else "Strong Earnings Picks"
+    candidates = [
+        f"Top 10 Low-Debt Profit Growth Stocks ({date_only_str}): {s1}, {s2} & {s3}",
+        f"{s1}, {s2} Lead Debt-Free Quarterly & Annual Result Screen ({date_only_str})",
+        f"High ROE & Low-Debt Fundamental Stocks Watchlist ({date_only_str}): {s1}, {s3}",
+    ]
+    for cand in candidates:
+        if not _is_sim(cand):
+            return cand[:105]
+    return f"{proposed_title[:85]} ({get_ist_now().strftime('%d %b')})"
+
+
+# ==========================================
 # 10. MAIN EXECUTION (1 COMPLETE 200/200 MEGA ARTICLE)
 # ==========================================
 def main():
@@ -1646,8 +1676,7 @@ def main():
         print(f"⏭️ આજનો ({date_only_str}) Top 10 Debt-Free આર્ટિકલ પહેલેથી પબ્લિશ થઈ ચૂક્યો છે — ડુપ્લીકેટ ટાળવા સ્કિપ કર્યું.")
         return
 
-    access_token = get_blogger_access_token()
-    recent_posts = fetch_recent_blog_posts(access_token, max_results=40)
+    recent_posts = fetch_existing_posts(limit=40)
 
     print("🔍 1. ₹500 Cr+ હાઈ-ક્વોલિટી Debt-Free & Low-Debt સ્ટોક્સનું લાઈવ સ્કેનિંગ શરૂ...")
     top_5_q, top_5_y, top_5_nm = scan_best_stocks()
@@ -1679,6 +1708,7 @@ def main():
         slug_id=slug_id,
         theme_index=theme_idx,
     )
+    local_thumb_path = os.path.join(THUMBNAIL_DIR, f"thumb_top10_{slug_id}.jpg")
 
     q_chart = generate_quickchart_bar_url(top_5_q, "Top 5 Quarterly Profit Growth (%)", "q_np_growth", "Quarterly Growth (%)", "#1d4ed8")
     y_chart = generate_quickchart_bar_url(top_5_y, "Top 5 Annual Profit Growth (%)", "y_np_growth", "Annual Growth (%)", "#0f766e")
@@ -1688,12 +1718,19 @@ def main():
         verified, top_5_q, top_5_y, top_5_nm, q_chart, y_chart, nm_chart, thumb_url, recent_posts
     )
 
-    print("🚀 3. Blogger પર એક જ સંપૂર્ણ 3-ભાષાની પોસ્ટ પબ્લિશ થઈ રહી છે...")
+    print("🚀 3. નવી વેબસાઈટ (Market Munafa Web) પર સંપૂર્ણ 3-ભાષાની પોસ્ટ પબ્લિશ થઈ રહી છે...")
     labels = ["TOP 10 STOCKS", "DEBT FREE 10 STOCKS", "STOCKS RESULT"]
-    blog_url = publish_to_blogger(access_token, final_title, full_html, labels, meta_desc)
-    if blog_url:
-        save_posted_record(today_key, final_title, blog_url)
-        print(f"✅ Published 1 Complete 200/200 Verified Article: {blog_url}")
+    live_url = publish_to_website(
+        title=final_title,
+        article_html=full_html,
+        labels=labels,
+        meta_desc=meta_desc,
+        thumb_url=thumb_url,
+        local_thumb_path=local_thumb_path,
+    )
+    if live_url:
+        save_posted_record(today_key, final_title, live_url)
+        print(f"✅ Published 1 Complete 200/200 Verified Article on New Website: {live_url}")
 
 
 if __name__ == "__main__":
