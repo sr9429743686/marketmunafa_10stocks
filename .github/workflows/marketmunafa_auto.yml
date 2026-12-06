@@ -1,9 +1,6 @@
 name: MarketMunafa Debt-Free Fundamental Bot
 
 on:
-  schedule:
-    # દરરોજ સવારે 9:30 IST (UTC 04:00)
-    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -40,8 +37,8 @@ jobs:
           WEB_GH_TOKEN: ${{ secrets.WEB_GH_TOKEN }}
           WEB_REPO: "sr9429743686/marketmunafa-web"
           WEB_BRANCH: "main"
-          SITE_BASE_URL: "https://marketmunafa-web.sr9429743686.workers.dev"
-          BLOG_BASE_URL: "https://marketmunafa-web.sr9429743686.workers.dev"
+          SITE_BASE_URL: "https://marketmunafa.com"
+          BLOG_BASE_URL: "https://marketmunafa.com"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
