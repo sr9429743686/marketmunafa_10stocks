@@ -1,5 +1,6 @@
 import base64
 import datetime
+import hashlib
 import html
 import json
 import os
@@ -8,7 +9,6 @@ import time
 from urllib.parse import urljoin
 from xml.sax.saxutils import escape as xml_escape
 import requests
-
 
 IST_TZ = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 PRIMARY_INDEX_PATH = "posts/index.json"
@@ -20,8 +20,17 @@ WHATSAPP_CHANNEL_URL = os.getenv(
     "WHATSAPP_CHANNEL_URL",
     "https://whatsapp.com/channel/0029VbDO2ieL2ATpYUYuPN2T",
 ).strip('"\' ')
-
 LANG_ORDER = ("en", "gu", "hi", "ta", "te")
+
+DANGLING_META_ENDINGS = {
+    "for", "of", "the", "a", "an", "to", "in", "on", "at", "by", "from", "with",
+    "and", "or", "worth", "under", "as", "into", "over", "across", "via", "about",
+    "advanced", "modern", "new", "major", "indian", "domestic", "international",
+    "various", "key", "total", "fresh", "upgraded", "latest", "official", "specific",
+    "enhanced", "extended", "critical", "important", "significant", "technical",
+    "operational", "financial", "strategic", "comprehensive", "multiple", "several",
+    "certain", "additional", "specialized", "indigenous", "robust", "strong",
+}
 
 LANG_META = {
     "en": {
@@ -132,7 +141,6 @@ class WebPublisher:
             or "https://marketmunafa.com"
         ).strip().rstrip("/")
         self.use_clean_urls = os.getenv("CLEAN_POST_URLS", "1").strip().lower() not in ("0", "false", "no")
-
         self.repo_api = f"https://api.github.com/repos/{self.repo}"
         self.api_base = f"{self.repo_api}/contents"
         self.headers = {
@@ -145,12 +153,30 @@ class WebPublisher:
     def is_configured(self) -> bool:
         return bool(self.gh_token and self.repo)
 
+    def _static_page_url(self, page_slug: str) -> str:
+        slug = page_slug.strip().lstrip("/")
+        if slug.endswith(".html"):
+            slug = slug[:-5]
+        suffix = "" if self.use_clean_urls else ".html"
+        return f"{self.site_base_url}/{slug}{suffix}"
+
+    @staticmethod
+    def _author_for_lang(lang_code: str) -> str:
+        lc = (lang_code or "en").strip().upper()
+        env_val = (os.getenv(f"AUTHOR_NAME_{lc}") or "").strip('"\' ')
+        return env_val or AUTHOR_NAME
+
     @staticmethod
     def _normalize_url_key(url: str) -> str:
         u = str(url or "").strip().lower().rstrip("/")
         if u.endswith(".html"):
             u = u[:-5]
         return u
+
+    @staticmethod
+    def _extract_writing_style(body_html: str) -> str:
+        m = re.search(r'data-writing-style=["\']([A-Za-z0-9_\-]+)["\']', str(body_html or ""), flags=re.IGNORECASE)
+        return m.group(1).strip() if m else ""
 
     @staticmethod
     def slugify(text: str, max_len: int = 80) -> str:
@@ -183,24 +209,47 @@ class WebPublisher:
             if s and s[-1] not in ".!?।":
                 s += end_punct
             return s
+        # પ્રથમ પૂર્ણ વાક્ય max_len અંદર સમાઈ જતું હોય તો તેને જ અકબંધ રાખો
+        sentences = re.split(r"(?<=[.!?।])\s+", s)
+        if sentences and 85 <= len(sentences[0]) <= max_len:
+            return sentences[0].strip()
         cut = s[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-–—")
         if lang_code == "en":
-            dangling = {"for", "of", "the", "a", "an", "to", "in", "on", "at", "by", "from", "with", "and", "or", "worth", "under", "as"}
             parts = cut.split()
-            while parts and parts[-1].lower().strip(".,;:") in dangling:
+            while parts and re.sub(r"[^a-z]", "", parts[-1].lower()) in DANGLING_META_ENDINGS:
                 parts.pop()
             cut = " ".join(parts).rstrip(" ,;:-–—")
         if not cut:
-            cut = s[:max_len].strip()
+            cut = s[:max_len].strip().rstrip(" ,;:-–—")
         if cut and cut[-1] not in ".!?।":
             cut += end_punct
         return cut
 
-    def _inject_schema_url(self, body_html: str, post_url: str, in_language: str = "en-IN") -> str:
+    def _clean_internal_static_links(self, body_html: str) -> str:
+        """જો CLEAN_POST_URLS ચાલુ હોય તો બોડીની અંદર આવેલી સ્ટેટિક .html લિંક્સને પણ Clean URL માં ફેરવે છે."""
+        if not body_html or not self.use_clean_urls:
+            return body_html
+        base_esc = re.escape(self.site_base_url)
+        return re.sub(
+            rf"({base_esc}/(?:results|orders|tools|about|contact|privacy|disclaimer))\.html(?=[\"'#?])",
+            r"\1",
+            body_html,
+            flags=re.IGNORECASE,
+        )
+
+    def _inject_schema_url(
+        self,
+        body_html: str,
+        post_url: str,
+        in_language: str = "en-IN",
+        lang_code: str = "en",
+        thumb_url: str = "",
+    ) -> str:
         if not body_html or not post_url or "application/ld+json" not in body_html:
             return body_html
-
         logo_url = f"{self.site_base_url}/logo.png"
+        about_url = self._static_page_url("about")
+        expected_author = self._author_for_lang(lang_code)
 
         def _patch_block(match: re.Match) -> str:
             open_tag, raw_json, close_tag = match.group(1), match.group(2), match.group(3)
@@ -208,12 +257,12 @@ class WebPublisher:
                 data = json.loads(raw_json.strip())
             except Exception:
                 return match.group(0)
-
             items = data if isinstance(data, list) else [data]
             changed = False
             for obj in items:
                 if isinstance(obj, dict) and obj.get("@type") in ("NewsArticle", "Article", "BlogPosting"):
-                    if obj.get("mainEntityOfPage", {}).get("@id") != post_url:
+                    mep = obj.get("mainEntityOfPage")
+                    if not isinstance(mep, dict) or mep.get("@id") != post_url:
                         obj["mainEntityOfPage"] = {"@type": "WebPage", "@id": post_url}
                         changed = True
                     if obj.get("url") != post_url:
@@ -225,13 +274,41 @@ class WebPublisher:
                     if "isAccessibleForFree" not in obj:
                         obj["isAccessibleForFree"] = True
                         changed = True
+                    # Google Discover 1280x720 ImageObject auto-upgrade (તમામ બોટ્સ માટે સુસંગત)
+                    if thumb_url:
+                        cur_img = obj.get("image")
+                        has_img_obj = (
+                            isinstance(cur_img, dict) and cur_img.get("@type") == "ImageObject"
+                        ) or (
+                            isinstance(cur_img, list)
+                            and any(isinstance(x, dict) and x.get("@type") == "ImageObject" for x in cur_img)
+                        )
+                        if not has_img_obj:
+                            obj["image"] = [
+                                {
+                                    "@type": "ImageObject",
+                                    "url": thumb_url,
+                                    "width": 1280,
+                                    "height": 720,
+                                    "representativeOfPage": True,
+                                },
+                                thumb_url,
+                            ]
+                            changed = True
+                    auth = obj.get("author")
+                    if isinstance(auth, dict):
+                        if auth.get("url") != about_url:
+                            auth["url"] = about_url
+                            changed = True
+                        if expected_author and auth.get("name") != expected_author:
+                            auth["name"] = expected_author
+                            changed = True
                     pub = obj.get("publisher")
                     if isinstance(pub, dict) and isinstance(pub.get("logo"), dict):
                         cur_logo = str(pub["logo"].get("url", ""))
                         if cur_logo.endswith("/assets/logo.png") or not cur_logo:
                             pub["logo"]["url"] = logo_url
                             changed = True
-
             if not changed:
                 return match.group(0)
             patched = json.dumps(data, ensure_ascii=False)
@@ -249,6 +326,8 @@ class WebPublisher:
         errors = []
         if '<meta charset="UTF-8"' not in page_html:
             errors.append("Missing <meta charset='UTF-8'> tag.")
+        if "max-image-preview:large" not in page_html:
+            errors.append("Missing max-image-preview:large robots directive for Google Discover.")
         leftover_ph = re.findall(r"__MM_[A-Z0-9_]+__", page_html)
         if leftover_ph:
             errors.append(f"Unreplaced placeholder(s) found: {sorted(set(leftover_ph))}.")
@@ -256,7 +335,6 @@ class WebPublisher:
             errors.append("Canonical URL missing from final HTML.")
         if require_hreflang and 'hreflang="x-default"' not in page_html:
             errors.append("Missing hreflang alternate tags on multilingual page.")
-
         ld_blocks = re.findall(
             r'<script\s+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
             page_html,
@@ -267,7 +345,6 @@ class WebPublisher:
                 json.loads(raw_ld.strip())
             except Exception as exc:
                 errors.append(f"Invalid JSON-LD block #{idx}: {exc}")
-
         if errors:
             raise ValueError("WebPublisher pre-upload check failed -> " + " | ".join(errors))
 
@@ -287,10 +364,8 @@ class WebPublisher:
     def _put_file(self, path: str, content_bytes: bytes, message: str, max_retries: int = 3) -> dict:
         if not self.is_configured():
             raise RuntimeError("WEB_GH_TOKEN or WEB_REPO is missing for WebPublisher.")
-
         clean_path = path.lstrip("/")
         url = f"{self.api_base}/{clean_path}"
-
         for attempt in range(1, max_retries + 1):
             existing = self._get_file_info(clean_path)
             payload = {
@@ -300,14 +375,12 @@ class WebPublisher:
             }
             if existing and "sha" in existing:
                 payload["sha"] = existing["sha"]
-
             resp = requests.put(url, headers=self.headers, json=payload, timeout=30)
             if resp.status_code in (500, 502, 503, 504) and attempt < max_retries:
                 time.sleep(2 * attempt)
                 continue
             resp.raise_for_status()
             return resp.json()
-
         raise RuntimeError(f"Failed to upload {clean_path} after {max_retries} attempts.")
 
     def _resolve_branch_head_and_tree(self) -> tuple[str, str]:
@@ -334,36 +407,39 @@ class WebPublisher:
     def _commit_files_atomic(self, files_map: dict[str, bytes], message: str) -> str:
         """
         બધી ફાઈલો (5 HTML + થમ્બનેલ + index + sitemaps) માત્ર 1 જ GitHub કમિટ (= 1 Cloudflare બિલ્ડ) માં અપલોડ કરે છે.
-        GitHub PATCH માટે સાચો /git/refs/heads/{branch} એન્ડપોઈન્ટ વાપરે છે અને જરૂર પડે તો _put_file ફોલબેક કરે છે.
+        સમાન બાઈટ્સ (દા.ત. posts/index.json અને posts.json) માટે ડુપ્લિકેટ Blob અપલોડ ટાળે છે.
         """
         if not self.is_configured():
             raise RuntimeError("WEB_GH_TOKEN or WEB_REPO is missing for WebPublisher.")
         if not files_map:
             return ""
-
         try:
             head_sha, base_tree_sha = self._resolve_branch_head_and_tree()
-
             tree_items = []
             blobs_url = f"{self.repo_api}/git/blobs"
+            sha_by_digest: dict[str, str] = {}
             for rel_path, raw_bytes in files_map.items():
-                blob_resp = requests.post(
-                    blobs_url,
-                    headers=self.headers,
-                    json={
-                        "content": base64.b64encode(raw_bytes).decode("ascii"),
-                        "encoding": "base64",
-                    },
-                    timeout=30,
-                )
-                blob_resp.raise_for_status()
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                blob_sha = sha_by_digest.get(digest)
+                if not blob_sha:
+                    blob_resp = requests.post(
+                        blobs_url,
+                        headers=self.headers,
+                        json={
+                            "content": base64.b64encode(raw_bytes).decode("ascii"),
+                            "encoding": "base64",
+                        },
+                        timeout=30,
+                    )
+                    blob_resp.raise_for_status()
+                    blob_sha = blob_resp.json()["sha"]
+                    sha_by_digest[digest] = blob_sha
                 tree_items.append({
                     "path": rel_path.lstrip("/"),
                     "mode": "100644",
                     "type": "blob",
-                    "sha": blob_resp.json()["sha"],
+                    "sha": blob_sha,
                 })
-
             tree_resp = requests.post(
                 f"{self.repo_api}/git/trees",
                 headers=self.headers,
@@ -372,7 +448,6 @@ class WebPublisher:
             )
             tree_resp.raise_for_status()
             new_tree_sha = tree_resp.json()["sha"]
-
             new_commit_resp = requests.post(
                 f"{self.repo_api}/git/commits",
                 headers=self.headers,
@@ -385,8 +460,6 @@ class WebPublisher:
             )
             new_commit_resp.raise_for_status()
             new_commit_sha = new_commit_resp.json()["sha"]
-
-            # GitHub REST API PATCH માટે '/git/refs/heads/...' (plural 'refs') જરૂરી છે
             patch_url = f"{self.repo_api}/git/refs/heads/{self.branch}"
             patch_resp = requests.patch(
                 patch_url,
@@ -469,18 +542,26 @@ class WebPublisher:
     ) -> str:
         lc = lang_code if lang_code in LANG_META else "en"
         lm = LANG_META[lc]
-
         safe_title = html.escape(title, quote=True)
         raw_desc = (description or self._plain_text_from_html(body_html)).strip()
         safe_desc = html.escape(self.truncate_text(raw_desc, max_len=155, lang_code=lc), quote=True)
         pub_date = published_iso or datetime.datetime.now(IST_TZ).isoformat(timespec="seconds")
         pub_display = pub_date[:10]
         pub_year = pub_date[:4]
-        primary_cat = html.escape(labels[0] if labels else "MARKET NEWS")
-        safe_author = html.escape(AUTHOR_NAME, quote=True)
+        primary_cat = html.escape(labels[0] if labels else "MARKET NEWS", quote=True)
+        safe_author = html.escape(self._author_for_lang(lc), quote=True)
         safe_canonical = html.escape(canonical_url, quote=True)
         safe_thumb = html.escape(thumb_url, quote=True)
         safe_logo = html.escape(f"{self.site_base_url}/logo.png?v=2", quote=True)
+
+        # બધી સ્ટેટિક લિંક્સ CLEAN_POST_URLS મુજબ Clean URL (/results, /orders, /tools, /about...) રાખો
+        url_results = html.escape(self._static_page_url("results"), quote=True)
+        url_orders = html.escape(self._static_page_url("orders"), quote=True)
+        url_tools = html.escape(self._static_page_url("tools"), quote=True)
+        url_about = html.escape(self._static_page_url("about"), quote=True)
+        url_contact = html.escape(self._static_page_url("contact"), quote=True)
+        url_privacy = html.escape(self._static_page_url("privacy"), quote=True)
+        url_disclaimer = html.escape(self._static_page_url("disclaimer"), quote=True)
 
         hreflang_tags = ""
         og_alt_locales = ""
@@ -503,13 +584,17 @@ class WebPublisher:
             if alt_loc_lines:
                 og_alt_locales = "\n" + "\n".join(alt_loc_lines)
 
+        preload_thumb_tag = ""
         if safe_thumb:
+            preload_thumb_tag = f'\n  <link rel="preload" as="image" href="{safe_thumb}" fetchpriority="high" />'
             og_image_tags = (
                 f'\n  <meta property="og:image" content="{safe_thumb}" />'
                 f'\n  <meta property="og:image:width" content="1280" />'
                 f'\n  <meta property="og:image:height" content="720" />'
+                f'\n  <meta property="og:image:alt" content="{safe_title}" />'
                 f'\n  <meta name="twitter:card" content="summary_large_image" />'
                 f'\n  <meta name="twitter:image" content="{safe_thumb}" />'
+                f'\n  <meta name="twitter:image:alt" content="{safe_title}" />'
             )
         else:
             og_image_tags = '\n  <meta name="twitter:card" content="summary" />'
@@ -553,26 +638,24 @@ class WebPublisher:
   <meta name="description" content="{safe_desc}" />
   <meta name="author" content="{safe_author}" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
-  <link rel="canonical" href="{safe_canonical}" />{hreflang_tags}
-
+  <link rel="canonical" href="{safe_canonical}" />{hreflang_tags}{preload_thumb_tag}
   <!-- Website Favicon & Google News Logo -->
   <link rel="icon" type="image/png" sizes="48x48" href="{safe_logo}" />
   <link rel="icon" type="image/png" sizes="192x192" href="{safe_logo}" />
   <link rel="shortcut icon" type="image/png" href="{safe_logo}" />
   <link rel="apple-touch-icon" sizes="180x180" href="{safe_logo}" />
-
-  <!-- Open Graph / Social Preview -->
+  <!-- Open Graph / Social & Google Discover Preview -->
   <meta property="og:site_name" content="Market Munafa" />
   <meta property="og:locale" content="{lm['og_locale']}" />{og_alt_locales}
   <meta property="og:type" content="article" />
   <meta property="og:title" content="{safe_title}" />
   <meta property="og:description" content="{safe_desc}" />
   <meta property="og:url" content="{safe_canonical}" />
+  <meta property="article:section" content="{primary_cat}" />
   <meta property="article:published_time" content="{pub_date}" />
   <meta property="article:modified_time" content="{pub_date}" />{og_image_tags}
   <meta name="twitter:title" content="{safe_title}" />
   <meta name="twitter:description" content="{safe_desc}" />
-
   <!-- Google Reader Revenue Manager -->
   <script async type="application/javascript" src="https://news.google.com/swg/js/v1/swg-basic.js"></script>
   <script>
@@ -585,15 +668,12 @@ class WebPublisher:
       }});
     }});
   </script>
-
   <!-- Google AdSense -->
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2926661046211880" crossorigin="anonymous"></script>
-
   <!-- Smart Google Font -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
   <link href="{lm['font_href']}" rel="stylesheet" />
-
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{ font-family: {lm['font_css']}; background: #f1f5f9; color: #0f172a; line-height: 1.75; }}
@@ -622,33 +702,31 @@ class WebPublisher:
     <a class="brand" href="{self.site_base_url}/">MARKET MUNAFA</a>
     <nav>
       <a href="{self.site_base_url}/">Home</a>
-      <a href="{self.site_base_url}/results.html">Quarterly Results</a>
-      <a href="{self.site_base_url}/orders.html">Order Tracker</a>
-      <a href="{self.site_base_url}/tools.html">Free Tools</a>
-      <a href="{self.site_base_url}/about.html">About</a>
-      <a href="{self.site_base_url}/contact.html">Contact</a>
-      <a href="{self.site_base_url}/disclaimer.html">Disclaimer</a>
+      <a href="{url_results}">Quarterly Results</a>
+      <a href="{url_orders}">Order Tracker</a>
+      <a href="{url_tools}">Free Tools</a>
+      <a href="{url_about}">About</a>
+      <a href="{url_contact}">Contact</a>
+      <a href="{url_disclaimer}">Disclaimer</a>
     </nav>
   </header>
-
   <main class="wrap">
     <div class="post-shell">
       <span class="badge">{primary_cat}</span>
       <h1>{safe_title}</h1>
-      <div class="meta">{lm['pub_label']}: <time datetime="{pub_date}">{pub_display}</time> | {lm['by_label']} <a href="{self.site_base_url}/about.html" style="color:#1d4ed8;text-decoration:none;font-weight:600;">{safe_author}</a></div>{thumb_block}
+      <div class="meta">{lm['pub_label']}: <time datetime="{pub_date}">{pub_display}</time> | {lm['by_label']} <a href="{url_about}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">{safe_author}</a></div>{thumb_block}
       <div class="content">
         {body_html}
       </div>{wa_box}
     </div>
   </main>
-
   <footer>
     <p>&copy; {pub_year} Market Munafa | Independent Indian Equity News &amp; Financial Data</p>
     <p style="margin-top:6px;">
-      <a href="{self.site_base_url}/about.html">About Us</a> |
-      <a href="{self.site_base_url}/contact.html">Contact</a> |
-      <a href="{self.site_base_url}/privacy.html">Privacy Policy</a> |
-      <a href="{self.site_base_url}/disclaimer.html">Disclaimer</a>
+      <a href="{url_about}">About Us</a> |
+      <a href="{url_contact}">Contact</a> |
+      <a href="{url_privacy}">Privacy Policy</a> |
+      <a href="{url_disclaimer}">Disclaimer</a>
     </p>
   </footer>
 </body>
@@ -658,7 +736,6 @@ class WebPublisher:
     def _build_merged_index_bytes(self, post_entry: dict, max_items: int = 200) -> bytes:
         primary_items = self._read_json_list(PRIMARY_INDEX_PATH)
         backup_items = self._read_json_list(BACKUP_INDEX_PATH)
-
         merged = []
         seen_urls = set()
         for raw_item in [post_entry] + primary_items + backup_items:
@@ -669,7 +746,6 @@ class WebPublisher:
             if not u_key or u_key in seen_urls:
                 continue
             seen_urls.add(u_key)
-
             thumb_val = raw_item.get("thumb") or raw_item.get("thumbnail") or ""
             desc_val = raw_item.get("excerpt") or raw_item.get("description") or ""
             normalized = dict(raw_item)
@@ -678,7 +754,6 @@ class WebPublisher:
             normalized["excerpt"] = desc_val
             normalized["description"] = desc_val
             merged.append(normalized)
-
         return json.dumps(merged[:max_items], ensure_ascii=False, indent=2).encode("utf-8")
 
     def _build_updated_sitemap_bytes(self, urls: list[str], lastmod: str | None = None) -> bytes:
@@ -690,20 +765,18 @@ class WebPublisher:
             full_u = u if u.startswith(self.site_base_url) else urljoin(self.site_base_url + "/", u.lstrip("/"))
             if full_u not in norm_urls:
                 norm_urls.append(full_u)
-
         xml_text = self._read_text_file("sitemap.xml", default="")
         xml_text = re.sub(r"https?://[a-zA-Z0-9.-]*workers\.dev", self.site_base_url, xml_text)
-
         if not xml_text.strip() or "</urlset>" not in xml_text:
             base_urls = [
                 f"{self.site_base_url}/",
-                f"{self.site_base_url}/results.html",
-                f"{self.site_base_url}/orders.html",
-                f"{self.site_base_url}/tools.html",
-                f"{self.site_base_url}/about.html",
-                f"{self.site_base_url}/contact.html",
-                f"{self.site_base_url}/privacy.html",
-                f"{self.site_base_url}/disclaimer.html",
+                self._static_page_url("results"),
+                self._static_page_url("orders"),
+                self._static_page_url("tools"),
+                self._static_page_url("about"),
+                self._static_page_url("contact"),
+                self._static_page_url("privacy"),
+                self._static_page_url("disclaimer"),
             ]
             blocks = []
             for bu in base_urls:
@@ -717,7 +790,6 @@ class WebPublisher:
                 + "\n".join(blocks)
                 + "\n</urlset>\n"
             )
-
         for new_url in norm_urls:
             esc_new_url = xml_escape(new_url)
             alt_url = esc_new_url[:-5] if esc_new_url.endswith(".html") else f"{esc_new_url}.html"
@@ -736,7 +808,6 @@ class WebPublisher:
                 xml_text = loc_pattern.sub(entry_xml, xml_text)
             else:
                 xml_text = xml_text.replace("</urlset>", entry_xml + "\n</urlset>")
-
         return xml_text.encode("utf-8")
 
     def _build_updated_news_sitemap_bytes(
@@ -748,11 +819,9 @@ class WebPublisher:
         cutoff = now_ist - datetime.timedelta(hours=48)
         pub_iso = now_ist.isoformat(timespec="seconds")
         new_keys = {self._normalize_url_key(it.get("url", "")) for it in new_items if it.get("url")}
-
         existing_xml = self._read_text_file("news-sitemap.xml", default="")
         existing_xml = re.sub(r"https?://[a-zA-Z0-9.-]*workers\.dev", self.site_base_url, existing_xml)
         entries = []
-
         url_blocks = re.findall(r"<url>(.*?)</url>", existing_xml, flags=re.DOTALL)
         for blk in url_blocks:
             loc_m = re.search(r"<loc>(.*?)</loc>", blk, flags=re.DOTALL)
@@ -778,7 +847,6 @@ class WebPublisher:
                     })
             except Exception:
                 continue
-
         fresh_entries = []
         for it in new_items:
             u = str(it.get("url") or "").strip()
@@ -792,7 +860,6 @@ class WebPublisher:
                 "title": xml_escape(t),
                 "lang": lg,
             })
-
         entries = (fresh_entries + entries)[:500]
         blocks = []
         for e in entries:
@@ -809,7 +876,6 @@ class WebPublisher:
                 f"    </news:news>\n"
                 f"  </url>"
             )
-
         news_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n'
@@ -844,7 +910,6 @@ class WebPublisher:
             merged = []
             seen_urls = set()
             seen_fps = set()
-
             for raw in [order_entry] + existing:
                 if not isinstance(raw, dict) or not raw.get("company_name"):
                     continue
@@ -853,7 +918,6 @@ class WebPublisher:
                 val_round = _safe_round_val(raw.get("order_value_cr"))
                 day_key = str(raw.get("iso_date") or "")[:10]
                 fp = f"{c_key}|{val_round}|{day_key}"
-
                 if u_key and u_key in seen_urls:
                     continue
                 if val_round > 0 and fp in seen_fps:
@@ -863,7 +927,6 @@ class WebPublisher:
                 if val_round > 0:
                     seen_fps.add(fp)
                 merged.append(raw)
-
             merged.sort(key=lambda x: str(x.get("iso_date") or ""), reverse=True)
             encoded = json.dumps(merged[:max_items], ensure_ascii=False, indent=2).encode("utf-8")
             self._put_file(
@@ -871,7 +934,6 @@ class WebPublisher:
                 encoded,
                 f"Update {ORDERS_DATA_PATH}: {str(order_entry.get('company_name', 'order'))[:40]}",
             )
-
         self._run_with_conflict_retry(_do_update)
 
     def update_sitemap(self, new_url: str, lastmod: str | None = None) -> None:
@@ -910,12 +972,10 @@ class WebPublisher:
             with open(local_thumb_path, "rb") as f:
                 img_data = f.read()
             ext = os.path.splitext(local_thumb_path)[1].lstrip(".") or "jpg"
-
         if img_data:
             ext = ext.lstrip(".").lower() or "jpg"
             rel_path = f"assets/thumbs/{now.year}/{now.month:02d}/{slug}.{ext}"
             return urljoin(self.site_base_url + "/", rel_path), rel_path, img_data
-
         return (thumb_url or f"{self.site_base_url}/logo.png"), None, None
 
     def publish_post(
@@ -945,18 +1005,26 @@ class WebPublisher:
             thumb_bytes=thumb_bytes,
             thumb_ext=thumb_ext,
         )
-
         if thumb_url and thumb_url in body_html and final_thumb_url != thumb_url:
             body_html = body_html.replace(thumb_url, final_thumb_url)
         body_html = body_html.replace("__MM_THUMB_URL__", final_thumb_url)
         body_html = body_html.replace("__MM_POST_URL__", post_url)
-        body_html = self._inject_schema_url(body_html, post_url, in_language="en-IN")
+        body_html = body_html.replace("__MM_URL_EN__", post_url)
+        body_html = self._clean_internal_static_links(body_html)
+        body_html = self._inject_schema_url(
+            body_html,
+            post_url,
+            in_language="en-IN",
+            lang_code="en",
+            thumb_url=final_thumb_url,
+        )
 
         clean_desc = self.truncate_text(
             description or self._plain_text_from_html(body_html),
             max_len=155,
             lang_code="en",
         )
+        writing_style = self._extract_writing_style(body_html)
 
         page_html = self.build_post_html(
             title=title,
@@ -983,12 +1051,13 @@ class WebPublisher:
             "date": now.strftime("%d %b %Y"),
             "iso_date": iso_str,
         }
+        if writing_style:
+            post_index_entry["writing_style"] = writing_style
 
         def _do_atomic_publish():
             files_map = {post_path: page_html.encode("utf-8")}
             if thumb_rel_path and thumb_raw_bytes:
                 files_map[thumb_rel_path] = thumb_raw_bytes
-
             idx_bytes = self._build_merged_index_bytes(post_index_entry)
             files_map[PRIMARY_INDEX_PATH] = idx_bytes
             files_map[BACKUP_INDEX_PATH] = idx_bytes
@@ -1000,7 +1069,6 @@ class WebPublisher:
             self._commit_files_atomic(files_map, f"Publish post: {title[:60]}")
 
         self._run_with_conflict_retry(_do_atomic_publish)
-
         return {
             "ok": True,
             "url": post_url,
@@ -1025,11 +1093,10 @@ class WebPublisher:
         iso_str = now.isoformat(timespec="seconds")
         en_title = str(lang_payloads["en"]["title"]).strip()
         slug = custom_slug or f"{self.slugify(en_title)}-{now.strftime('%H%M%S')}"
-
         active_langs = [lc for lc in LANG_ORDER if lc in lang_payloads and lang_payloads[lc].get("body_html")]
+
         file_paths = {}
         public_urls = {}
-
         for lc in active_langs:
             prefix = "" if lc == "en" else f"{lc}/"
             fpath = f"{prefix}posts/{now.year}/{now.month:02d}/{slug}.html"
@@ -1048,11 +1115,14 @@ class WebPublisher:
 
         built_pages = {}
         clean_descs = {}
+        detected_style = ""
         for lc in active_langs:
             item = lang_payloads[lc]
             l_title = str(item.get("title") or en_title).strip()
             l_body = str(item.get("body_html") or "")
             l_url = public_urls[lc]
+            if not detected_style:
+                detected_style = self._extract_writing_style(l_body)
 
             if thumb_url and thumb_url in l_body and final_thumb_url != thumb_url:
                 l_body = l_body.replace(thumb_url, final_thumb_url)
@@ -1062,8 +1132,14 @@ class WebPublisher:
                 ph = f"__MM_URL_{code.upper()}__"
                 l_body = l_body.replace(ph, public_urls.get(code, public_urls["en"]))
 
-            l_body = self._inject_schema_url(l_body, l_url, in_language=LANG_META[lc]["html_lang"])
-
+            l_body = self._clean_internal_static_links(l_body)
+            l_body = self._inject_schema_url(
+                l_body,
+                l_url,
+                in_language=LANG_META[lc]["html_lang"],
+                lang_code=lc,
+                thumb_url=final_thumb_url,
+            )
             l_desc = self.truncate_text(
                 item.get("description") or self._plain_text_from_html(l_body),
                 max_len=155,
@@ -1112,20 +1188,19 @@ class WebPublisher:
             "iso_date": iso_str,
             "langs": langs_index_meta,
         }
+        if detected_style:
+            post_index_entry["writing_style"] = detected_style
 
         def _do_atomic_multilingual_publish():
             files_map = {}
             if thumb_rel_path and thumb_raw_bytes:
                 files_map[thumb_rel_path] = thumb_raw_bytes
-
             for lc in active_langs:
                 _, page_html = built_pages[lc]
                 files_map[file_paths[lc]] = page_html.encode("utf-8")
-
             idx_bytes = self._build_merged_index_bytes(post_index_entry)
             files_map[PRIMARY_INDEX_PATH] = idx_bytes
             files_map[BACKUP_INDEX_PATH] = idx_bytes
-
             files_map["sitemap.xml"] = self._build_updated_sitemap_bytes(
                 [public_urls[lc] for lc in active_langs],
                 lastmod=now.strftime("%Y-%m-%d"),
@@ -1141,7 +1216,6 @@ class WebPublisher:
                 ],
                 pub_dt=now,
             )
-
             langs_tag = "/".join(lc.upper() for lc in active_langs)
             self._commit_files_atomic(
                 files_map,
@@ -1149,7 +1223,6 @@ class WebPublisher:
             )
 
         self._run_with_conflict_retry(_do_atomic_multilingual_publish)
-
         return {
             "ok": True,
             "url": public_urls["en"],
